@@ -125,3 +125,35 @@ input[aria-invalid="true"], textarea[aria-invalid="true"] {
 .card__header { display: flex; justify-content: space-between; align-items: center; gap: var(--отступ); }
 .card__state { color: var(--приглушённый); margin: 0; }
 .card__form { display: grid; gap: 8px; margin-top: var(--отступ); }
+
+/* ─── разделы и заявки ─── */
+
+.tabs { display: flex; gap: 4px; }
+.tab {
+  font: inherit;
+  font-size: 1.1rem;
+  font-weight: 600;
+  padding: 8px 14px;
+  min-height: 44px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  color: var(--приглушённый);
+  cursor: pointer;
+}
+.tab--active { color: var(--текст); border-bottom-color: var(--выделение); }
+
+.filter { padding: var(--отступ); border-bottom: 1px solid var(--граница); }
+.filter label { margin-top: 0; }
+select { font: inherit; padding: 8px; min-height: 44px; width: 100%;
+         border: 1px solid var(--граница); border-radius: 6px; }
+
+.props { margin: 0 0 var(--отступ); }
+.props dt { font-weight: 600; color: var(--приглушённый); }
+.props dd { margin: 0 0 8px; }
+.props__row { margin-bottom: 8px; }
+.lock { color: var(--приглушённый); font-size: 0.9em; }
+
+.history { margin: 0; padding-left: 20px; }
+.history li { margin-bottom: 4px; }
+.history__at { color: var(--приглушённый); margin-left: 8px; font-size: 0.9em; }

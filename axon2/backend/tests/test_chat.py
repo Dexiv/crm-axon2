@@ -357,3 +357,54 @@ def test_повторное_открытие_чата_продолжает_то�
     # Переписка на месте.
     тексты = [m["text"] for m in клиент.get("/api/chat/messages").data["items"]]
     assert "Первое" in тексты
+
+
+def test_чат_работает_в_браузере_где_уже_вошёл_сотрудник(world, make_client):
+    """Две поверхности, два источника организации (К-12).
+
+    Это не выдуманный случай: открыть чат клиента рядом с рабочим местом —
+    первое, что делают при проверке работы. В одном браузере cookie общие,
+    поэтому запрос чата приносит и сессию сотрудника. Организацию чата при
+    этом задаёт только его собственный токен.
+
+    До исправления посредник брал организацию из учётной записи сотрудника, и
+    обработчик чата падал с внутренней ошибкой.
+    """
+    клиент = make_client(world.a.staff)  # вошёл как сотрудник
+    открытие = клиент.post(
+        "/api/chat/session",
+        {"widget_key": world.b.org.widget_key},  # чат ДРУГОЙ организации
+        format="json",
+    )
+    assert открытие.status_code == 201, body_text(открытие)
+
+    # Сессия чата принадлежит организации ключа виджета, а не организации
+    # вошедшего сотрудника.
+    with organization_scope(world.b.org.id):
+        сессия = ClientSession.objects.get()
+        assert сессия.organization_id == world.b.org.id
+
+    # И переписка идёт в диалоге чата, а не в данных сотрудника.
+    отправка = клиент.post("/api/chat/messages", {"text": "Вопрос"}, format="json")
+    assert отправка.status_code == 201, body_text(отправка)
+    тексты = [m["text"] for m in клиент.get("/api/chat/messages").data["items"]]
+    assert тексты == ["Вопрос"]
+
+
+def test_cookie_чата_не_влияет_на_рабочее_место(world, make_client):
+    """Обратная сторона того же разделения: сессия чата не подменяет организацию
+    сотрудника на разделах рабочего места."""
+    клиент = make_client(world.a.staff)
+    клиент.post(
+        "/api/chat/session", {"widget_key": world.b.org.widget_key}, format="json"
+    )
+
+    ответ = клиент.get("/api/requests?limit=50")
+    assert ответ.status_code == 200
+    организации = {
+        str(r["aggregate_id"]) for r in ответ.data["results"]
+    }
+    assert организации <= world.a.request_ids, (
+        "список заявок сотрудника изменился из-за cookie чата"
+    )
+    assert world.b.canary not in body_text(ответ)

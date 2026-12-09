@@ -24,7 +24,14 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
   const [sending, setSending] = useState(false);
   const поле = useRef<HTMLTextAreaElement>(null);
 
+  // Страница открыта без ключа виджета — это не сбой сервера, а неправильно
+  // встроенный чат. Условие постоянное, поэтому оно выводится, а не хранится
+  // в состоянии: установка состояния в эффекте дала бы лишний проход
+  // отрисовки, и правила React её запрещают.
+  const ключаНет = widgetKey === "";
+
   useEffect(() => {
+    if (ключаНет) return;
     api
       .openChat(widgetKey)
       .then(async () => {
@@ -39,7 +46,7 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
             : new ApiError(0, { code: "E_INTERNAL", message: "Чат недоступен" }),
         );
       });
-  }, [widgetKey]);
+  }, [widgetKey, ключаНет]);
 
   const принять = useCallback((событие: { name: string; data: unknown }) => {
     if (событие.name !== "message.created") return;
@@ -79,6 +86,16 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
     } finally {
       setSending(false);
     }
+  }
+
+  if (ключаНет) {
+    return (
+      <section className="chat" aria-label="Чат поддержки">
+        <p role="alert" className="error">
+          Чат открыт без ключа виджета. Добавьте его в адрес: chat.html?key=…
+        </p>
+      </section>
+    );
   }
 
   if (error !== null && !opened) {

@@ -20,6 +20,12 @@ from axon.api import errors
 from axon.clients.models import COOKIE_NAME, ClientSession, token_hash
 from axon.core.tenancy import organization_scope, system_scope
 
+# Поверхность веб-чата (К-12). Адреса перечислены здесь, а не выводятся из
+# схемы адресов: посредник обязан принять решение об организации до того,
+# как запрос дойдёт до представления, и разбирать схему ради этого дороже
+# и запутаннее, чем назвать префикс.
+CHAT_PATH_PREFIX = "/api/chat/"
+
 
 class TenantContextMiddleware:
     """Устанавливает организацию текущего запроса.
@@ -97,15 +103,34 @@ class TenantContextMiddleware:
             yield chunk
 
     def _resolve(self, request: HttpRequest) -> str | None:
+        """Организация запроса. Две поверхности, два независимых источника.
+
+        Веб-чат (К-12) — отдельная поверхность со своей сессией. Её организацию
+        задаёт токен из cookie, и учётная запись сотрудника на неё не влияет
+        вообще.
+
+        Разделение не формальность. Без него чат и рабочее место не уживаются в
+        одном браузере: вошедший сотрудник приносит cookie сессии, посредник
+        берёт организацию из неё, а обработчик чата получает контекст, которого
+        не ждёт. Открыть чат клиента рядом с рабочим местом — это первое, что
+        делают при проверке работы, и это обязано работать.
+
+        Обратное тоже верно: cookie чата не должна влиять на рабочее место.
+        Поэтому сессия чата читается только на адресах чата.
+        """
+        if request.path.startswith(CHAT_PATH_PREFIX):
+            client_session = self._resolve_client_session(request)
+            if client_session is None:
+                # Нет сессии чата — нет и организации. Учётная запись сотрудника
+                # здесь не подходит: она о другой поверхности.
+                return None
+            request.client_session = client_session
+            return str(client_session.organization_id)
+
         # Отключённая организация до сюда не доходит: отказ выдан в `__call__`.
         user = getattr(request, "user", None)
         if user is not None and getattr(user, "is_authenticated", False):
             return str(user.organization_id)
-
-        client_session = self._resolve_client_session(request)
-        if client_session is not None:
-            request.client_session = client_session
-            return str(client_session.organization_id)
 
         return None
 

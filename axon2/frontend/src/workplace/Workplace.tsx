@@ -9,6 +9,7 @@ import {
 import { MessageList } from "../MessageList";
 import { useEventStream } from "../useEventStream";
 import { LoginForm } from "./LoginForm";
+import { Requests } from "./Requests";
 
 // Рабочее место сотрудника: список диалогов и один открытый диалог.
 //
@@ -34,7 +35,52 @@ export function Workplace() {
 
   if (!проверено) return <p className="empty">Загрузка…</p>;
   if (me === null) return <LoginForm onDone={setMe} />;
-  return <Dialogs me={me} />;
+  return <WorkplaceShell me={me} />;
+}
+
+type Раздел = "dialogs" | "requests";
+
+// Имя латиницей и с заглавной: React отличает компоненты от обычных функций
+// именно по этому признаку, и правила хуков на кириллическое имя не действуют.
+function WorkplaceShell({ me }: { me: Me }) {
+  const [раздел, setРаздел] = useState<Раздел>("dialogs");
+
+  return (
+    <div className="workplace">
+      <header className="workplace__header">
+        {/* Переключение разделов — обычные кнопки в навигации: они доступны с
+            клавиатуры по умолчанию, а текущий раздел помечен aria-current,
+            поэтому программа чтения с экрана называет его, а не только цвет. */}
+        <nav aria-label="Разделы рабочего места" className="tabs">
+          <button
+            type="button"
+            className={раздел === "dialogs" ? "tab tab--active" : "tab"}
+            aria-current={раздел === "dialogs"}
+            onClick={() => {
+              setРаздел("dialogs");
+            }}
+          >
+            Диалоги
+          </button>
+          <button
+            type="button"
+            className={раздел === "requests" ? "tab tab--active" : "tab"}
+            aria-current={раздел === "requests"}
+            onClick={() => {
+              setРаздел("requests");
+            }}
+          >
+            Заявки
+          </button>
+        </nav>
+        <p className="workplace__who">
+          {me.email} · {me.role}
+        </p>
+      </header>
+
+      {раздел === "dialogs" ? <Dialogs me={me} /> : <Requests />}
+    </div>
+  );
 }
 
 function Dialogs({ me }: { me: Me }) {
@@ -58,14 +104,7 @@ function Dialogs({ me }: { me: Me }) {
   useEffect(обновить, [обновить]);
 
   return (
-    <div className="workplace">
-      <header className="workplace__header">
-        <h1>Диалоги</h1>
-        <p className="workplace__who">
-          {me.email} · {me.role}
-        </p>
-      </header>
-
+    <>
       {ошибка !== null && (
         <p role="alert" className="error">
           {ошибка}
@@ -109,7 +148,7 @@ function Dialogs({ me }: { me: Me }) {
           <DialogCard key={открыт} id={открыт} me={me} onChange={обновить} />
         )}
       </div>
-    </div>
+    </>
   );
 }
 
