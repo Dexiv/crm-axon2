@@ -1,0 +1,87 @@
+# Сборка и проверки AXON-2 (критерий гейта 30.6).
+#
+# Что здесь проверяется и зачем именно это:
+#
+# 1. самопроверка линтера инвариантов — первой. Красная самопроверка означает, что
+#    сломан сам линтер, и его дальнейший вывод недостоверен: зелёный результат
+#    сломанного линтера хуже красного, потому что ему верят;
+# 2. линтер инвариантов АИ-1, АИ-3, АИ-4, АИ-8, АИ-10 — это и есть критерий 30.6;
+# 3. контракты зависимостей пакетов (import-linter) по матрице ADR-0005;
+# 4. тесты изоляции тенантов и матрицы прав — им нужна настоящая PostgreSQL, поэтому
+#    база поднимается службой, а не подменяется SQLite: половина проверок (политики
+#    построчной защиты, права роли, триггер журнала) на SQLite не имеет смысла.
+#
+# Уровня «предупреждение» нет: любая красная проверка валит сборку.
+
+name: Проверки
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+
+    services:
+      db:
+        # Та же основная версия, что на стенде: различие версий базы между сборкой
+        # и стендом обесценивает прогон (ТЗ 6.1 о фиксации версий).
+        image: postgres:17-alpine
+        env:
+          # Эта роль — владелец: она создаёт базу и применяет миграции. Роль
+          # приложения `axon_app` создаёт сама миграция, и тесты переключаются
+          # на неё (ADR-0023).
+          POSTGRES_USER: axon
+          POSTGRES_PASSWORD: axon
+          POSTGRES_DB: axon
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U axon -d axon"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      PYTHONUTF8: "1"
+      DJANGO_SETTINGS_MODULE: config.settings
+      DJANGO_DEBUG: "0"
+      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: axon
+      POSTGRES_USER: axon
+      POSTGRES_PASSWORD: axon
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: axon2/backend/requirements.txt
+
+      - name: Установка зависимостей
+        run: pip install -r axon2/backend/requirements.txt
+
+      - name: 1. Самопроверка линтера инвариантов
+        working-directory: axon2
+        run: python -m pytest ci/test_lint_invariants.py -q
+
+      - name: 2. Линтер инвариантов (критерий 30.6)
+        working-directory: axon2
+        run: python ci/lint_invariants.py .
+
+      - name: 3. Контракты зависимостей пакетов (ADR-0005)
+        working-directory: axon2
+        env:
+          PYTHONPATH: backend
+        run: lint-imports
+
+      - name: 4. Тесты изоляции тенантов и матрицы прав
+        working-directory: axon2/backend
+        run: python -m pytest tests -q

@@ -30,3 +30,8 @@ logs/
 # Временное
 *.tmp
 ~$*
+
+# Файлы cookie от проверок curl: содержат ключ сессии
+c.txt
+cookies.txt
+*.cookies
