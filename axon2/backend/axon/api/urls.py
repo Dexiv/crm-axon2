@@ -35,6 +35,11 @@ urlpatterns = [
         name="dialog-takeover",
     ),
     path(
+        "dialogs/<uuid:aggregate_id>/release",
+        cards.DialogReleaseView.as_view(),
+        name="dialog-release",
+    ),
+    path(
         "dialogs/<uuid:aggregate_id>/stream",
         cards.DialogStreamView.as_view(),
         name="dialog-stream",

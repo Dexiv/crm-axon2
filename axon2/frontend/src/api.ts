@@ -172,6 +172,11 @@ export const api = {
     request<{ items: Message[]; next_after: number | null }>(
       `/api/dialogs/${id}/messages?limit=200`,
     ),
+  release: (id: string) =>
+    request<{ assigned_to_human: string | null; version: number }>(
+      `/api/dialogs/${id}/release`,
+      { method: "POST" },
+    ),
   takeover: (id: string) =>
     request<{ assigned_to_human: string; version: number }>(
       `/api/dialogs/${id}/takeover`,

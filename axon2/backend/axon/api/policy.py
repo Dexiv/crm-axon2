@@ -87,6 +87,7 @@ ROUTES: dict[str, Policy] = {
     "dialog-messages": Policy(roles=WORKPLACE, why="раздел рабочего места"),
     "dialog-staff-message": Policy(roles=WORKPLACE, why="пишет сотрудник, не клиент"),
     "dialog-takeover": Policy(roles=WORKPLACE, why="перехват — действие сотрудника"),
+    "dialog-release": Policy(roles=WORKPLACE, why="возврат ассистенту — действие сотрудника"),
     "dialog-stream": Policy(roles=WORKPLACE, why="канал рабочего места"),
     # Веб-чат клиента (К-12, ADR-0013). Доступен без сессии пользователя, но не
     # без сессии чата: её проверяет сам обработчик по токену из cookie, и это не

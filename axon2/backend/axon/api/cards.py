@@ -293,3 +293,22 @@ class DialogStreamView(AggregateCardView):
             aggregate_id=aggregate_id,
             audience=channel.STAFF,
         )
+
+
+class DialogReleaseView(AggregateCardView):
+    """Вернуть диалог ассистенту (К-5).
+
+    Обратное действие к перехвату. Вернуть может только тот сотрудник, который
+    диалог ведёт: иначе любой другой снимал бы коллегу с разговора, а человек,
+    уже написавший клиенту, об этом бы не узнал. Проверку делает агрегат.
+    """
+
+    aggregate_class = Dialog
+
+    def post(self, request, aggregate_id: uuid.UUID):
+        диалог, _ = self._load(aggregate_id)
+        диалог.release(user_id=str(request.user.id))
+        диалог.commit()
+        return Response(
+            {"assigned_to_human": диалог.assigned_to_human, "version": диалог.version}
+        )

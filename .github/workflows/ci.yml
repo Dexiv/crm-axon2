@@ -92,3 +92,40 @@ jobs:
       - name: 4. Тесты изоляции тенантов и матрицы прав
         working-directory: axon2/backend
         run: python -m pytest tests -q
+
+  frontend:
+    # Отдельная задача, а не шаг в предыдущей: у фронтенда своя среда (Node
+    # вместо Python) и никакой зависимости от базы. Разделение даёт и выигрыш
+    # по времени — задачи идут одновременно, — и понятный ответ на вопрос
+    # «что именно упало».
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: axon2/frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: axon2/frontend/package-lock.json
+
+      - name: Установка зависимостей
+        # `npm ci`, а не `npm install`: ставит ровно то, что записано в
+        # package-lock.json, и отказывается при расхождении. Сборка обязана
+        # собирать те же версии, что и машина разработчика (ТЗ 6.1).
+        run: npm ci
+
+      - name: 1. Правила линтера, включая доступность
+        run: npm run lint
+
+      - name: 2. Проверка типов
+        run: npm run typecheck
+
+      - name: 3. Тесты компонентов
+        run: npm test
+
+      - name: 4. Сборка
+        run: npm run build

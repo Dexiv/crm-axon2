@@ -35,15 +35,33 @@ export function Workplace() {
 
   if (!проверено) return <p className="empty">Загрузка…</p>;
   if (me === null) return <LoginForm onDone={setMe} />;
-  return <WorkplaceShell me={me} />;
+  return (
+    <WorkplaceShell
+      me={me}
+      onLogout={() => {
+        setMe(null);
+      }}
+    />
+  );
 }
 
 type Раздел = "dialogs" | "requests";
 
 // Имя латиницей и с заглавной: React отличает компоненты от обычных функций
 // именно по этому признаку, и правила хуков на кириллическое имя не действуют.
-function WorkplaceShell({ me }: { me: Me }) {
+function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [раздел, setРаздел] = useState<Раздел>("dialogs");
+
+  async function выйти() {
+    try {
+      await api.logout();
+    } finally {
+      // Состояние страницы сбрасывается в любом случае: если сервер не ответил,
+      // держать человека в интерфейсе, из которого он просил его вывести,
+      // неправильно. Серверная сессия при этом истечёт сама.
+      onLogout();
+    }
+  }
 
   return (
     <div className="workplace">
@@ -73,9 +91,18 @@ function WorkplaceShell({ me }: { me: Me }) {
             Заявки
           </button>
         </nav>
-        <p className="workplace__who">
-          {me.email} · {me.role}
-        </p>
+        <div className="workplace__who">
+          <span>
+            {me.email} · {me.role}
+          </span>
+          <button
+            type="button"
+            className="button button--quiet"
+            onClick={() => void выйти()}
+          >
+            Выйти
+          </button>
+        </div>
       </header>
 
       {раздел === "dialogs" ? <Dialogs me={me} /> : <Requests />}
@@ -221,6 +248,20 @@ function DialogCard({ id, me, onChange }: DialogCardProps) {
     }
   }
 
+  async function вернуть() {
+    try {
+      const ответ = await api.release(id);
+      setВедёт(ответ.assigned_to_human);
+      onChange();
+    } catch (причина: unknown) {
+      setError(
+        причина instanceof ApiError
+          ? причина
+          : new ApiError(0, { code: "E_INTERNAL", message: "Не удалось вернуть" }),
+      );
+    }
+  }
+
   async function отправить(событие: React.FormEvent) {
     событие.preventDefault();
     const текст = draft.trim();
@@ -250,13 +291,29 @@ function DialogCard({ id, me, onChange }: DialogCardProps) {
       <header className="card__header">
         <h2>Диалог {id.slice(0, 8)}</h2>
         {моё ? (
-          <p className="card__state">Диалог ведёте вы</p>
+          <div className="card__actions">
+            <p className="card__state">Диалог ведёте вы</p>
+            <button
+              type="button"
+              className="button button--quiet"
+              onClick={() => void вернуть()}
+            >
+              Вернуть ассистенту
+            </button>
+          </div>
         ) : (
           <button type="button" className="button" onClick={() => void перехватить()}>
             {ведёт === null ? "Перехватить диалог" : "Перехватить у коллеги"}
           </button>
         )}
       </header>
+
+      {ведёт === null && (
+        <p className="hint">
+          Диалог никто не ведёт. Ассистент появится на следующем этапе работы —
+          пока отвечать может только сотрудник.
+        </p>
+      )}
 
       <MessageList messages={messages} self="staff" empty="Сообщений пока нет." />
 
