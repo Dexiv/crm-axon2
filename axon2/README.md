@@ -109,6 +109,34 @@ PYTHONUTF8=1 python ci/test_lint_invariants.py
 Остановить: `docker compose down`. Удалить данные вместе с томом:
 `docker compose down -v`.
 
+### API: вход и списки
+
+Постоянная учётная запись создаётся командой `smoke`: `staff@axon.local` / `axon12345`.
+Она переезжает в свежую организацию при каждом прогоне, поэтому в списках всегда
+данные последнего запуска.
+
+```
+curl -c c.txt -X POST http://127.0.0.1:8000/api/auth/login -d "email=staff@axon.local&password=axon12345"
+curl -b c.txt "http://127.0.0.1:8000/api/requests?limit=5"
+curl -b c.txt "http://127.0.0.1:8000/api/dialogs?free=1"
+```
+
+**Кавычки обязательны.** В `cmd.exe` знак `&` разрывает команду, а одинарные кавычки
+кавычками не являются — они уйдут в тело запроса и сломают разбор. Двойные кавычки
+работают и в `cmd`, и в PowerShell, и в bash. Переносить строку обратным слешем в
+`cmd` тоже нельзя: команда пишется одной строкой.
+
+Вход принимает и форму, и JSON. Форма удобнее: не нужно экранировать кавычки внутри
+кавычек.
+
+В PowerShell короче через встроенный клиент:
+
+```powershell
+$s = Invoke-RestMethod -Uri http://127.0.0.1:8000/api/auth/login -Method Post `
+     -Body @{ email = "staff@axon.local"; password = "axon12345" } -SessionVariable sess
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/requests?limit=5" -WebSession $sess
+```
+
 ### Порты
 
 | Сервис         | Адрес                                                                             |

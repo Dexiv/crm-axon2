@@ -323,16 +323,37 @@ class Command(BaseCommand):
         )
 
         self._section("12. Учётная запись для входа в API")
-        email = f"staff-{suffix}@example.com"
+        # Постоянные почта и пароль: иначе после каждого прогона пришлось бы
+        # заново выписывать их из вывода. Учётная запись переезжает в свежую
+        # организацию, чтобы в списках были данные этого прогона.
+        email = "staff@axon.local"
         password = "axon12345"
-        user = User.objects.create_user(
-            email=email, password=password, organization=alpha, role=User.Role.STAFF
-        )
-        self._check(user.check_password(password), f"создан сотрудник {email}")
+        user = User.objects.filter(email=email).first()
+        if user is None:
+            user = User.objects.create_user(
+                email=email,
+                password=password,
+                organization=alpha,
+                role=User.Role.STAFF,
+            )
+        else:
+            user.organization = alpha
+            user.set_password(password)
+            user.save()
+        self._check(user.check_password(password), f"сотрудник {email} готов")
         self.stdout.write("")
         self.stdout.write(f"     почта:  {email}")
         self.stdout.write(f"     пароль: {password}")
-        self.stdout.write("     вход: POST /api/auth/login, списки: GET /api/requests")
+        self.stdout.write("")
+        self.stdout.write("     Вход — кавычки обязательны, в cmd знак & разрывает строку:")
+        self.stdout.write(
+            "     curl -c c.txt -X POST http://127.0.0.1:8000/api/auth/login"
+            f' -d "email={email}&password={password}"'
+        )
+        self.stdout.write("     Список заявок:")
+        self.stdout.write(
+            '     curl -b c.txt "http://127.0.0.1:8000/api/requests?limit=5"'
+        )
 
         self.stdout.write("")
         if self.failures:
