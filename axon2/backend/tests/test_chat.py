@@ -1,0 +1,333 @@
+"""Веб-чат клиента и канал событий (К-12, ADR-0013, ADR-0002, критерий 30.7).
+
+Главное, что здесь проверяется, — не «сообщение дошло», а две вещи, которые
+ломаются молча:
+
+* **аудитория события.** Клиент не должен получать внутренних идентификаторов
+  сотрудников и служебных подробностей. Ошибка здесь не вызывает ни отказа, ни
+  исключения — просто в чат клиенту уходит лишнее поле, и заметить это можно
+  только проверкой;
+* **организация берётся из сессии, а не из запроса** (АИ-10). Клиент не называет
+  ни организацию, ни диалог: их даёт сессия, поэтому подменять нечего. Тест
+  проверяет, что подменить действительно нечем.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+
+import pytest
+
+from axon.api import channel
+from axon.clients.models import COOKIE_NAME, ClientSession
+from axon.core.dialog.aggregate import Dialog
+from axon.core.events.models import load
+from axon.core.tenancy import organization_scope
+from tests.conftest import body_text, error_of
+
+pytestmark = pytest.mark.django_db
+
+
+# ---------------------------------------------------------------------------
+# Полнота таблицы аудитории: сторож обязательства
+# ---------------------------------------------------------------------------
+
+
+def test_канал_знает_аудиторию_каждого_события_диалога():
+    """Событие без объявленной аудитории не рассылается — значит, молча теряется.
+
+    События не перечислены списком нарочно: список пришлось бы помнить, а
+    забытая строка в нём и есть та ошибка, которую тест должен ловить. Вместо
+    списка берутся все события, которые умеет применять сам агрегат диалога.
+    """
+    умеет = {
+        имя[len("_apply_") :].replace("_", ".")
+        for имя in dir(Dialog)
+        if имя.startswith("_apply_")
+    }
+    assert умеет, "контроль не пройден: у агрегата диалога не найдено обработчиков"
+
+    не_описаны = sorted(умеет - set(channel.АУДИТОРИЯ))
+    assert not не_описаны, (
+        f"События диалога без объявленной аудитории канала: {не_описаны}. "
+        f"Добавьте их в axon/api/channel.py — иначе они не дойдут ни до кого"
+    )
+
+
+def test_клиент_не_получает_служебных_событий_и_идентификаторов(world):
+    """ADR-0002: перехват клиент не получает вовсе, идентификаторы — тоже."""
+    with organization_scope(world.a.org.id):
+        диалог = Dialog.load(world.a.dialog_id)
+        диалог.take_over(user_id=str(world.a.staff.id))
+        диалог.send_staff_message(text="Отвечает сотрудник", user_id=str(world.a.staff.id))
+        диалог.commit()
+        записи = load(Dialog.aggregate_type, world.a.dialog_id)
+
+    по_типу = {з.event_type: з for з in записи}
+    assert "dialog.taken" in по_типу, "контроль: перехват записан в журнал"
+
+    # Перехват клиенту не положен совсем.
+    assert channel.for_audience(по_типу["dialog.taken"], channel.CLIENT) is None
+    assert channel.for_audience(по_типу["dialog.taken"], channel.STAFF) is not None
+
+    # В сообщении сотрудника клиент видит роль автора, но не его идентификатор.
+    сообщение = [з for з in записи if з.event_type == "message.sent"][-1]
+    для_клиента = channel.for_audience(сообщение, channel.CLIENT)
+    текст = json.dumps(для_клиента, ensure_ascii=False)
+    assert str(world.a.staff.id) not in текст, (
+        f"Идентификатор сотрудника ушёл клиенту: {текст}"
+    )
+    assert "message_id" not in для_клиента, "клиенту ушёл служебный идентификатор"
+    assert для_клиента["author"] == "staff"
+
+    # Сотруднику идентификаторы нужны и приходят.
+    для_сотрудника = channel.for_audience(сообщение, channel.STAFF)
+    assert str(world.a.staff.id) in json.dumps(для_сотрудника, ensure_ascii=False)
+
+
+def test_причина_передачи_диалога_клиенту_не_раскрывается(world):
+    with organization_scope(world.a.org.id):
+        диалог = Dialog.load(world.a.dialog_id)
+        диалог.handoff(reason_code="out_of_scope")
+        диалог.commit()
+        передача = [
+            з
+            for з in load(Dialog.aggregate_type, world.a.dialog_id)
+            if з.event_type == "dialog.handoff"
+        ][-1]
+
+    для_клиента = channel.for_audience(передача, channel.CLIENT)
+    assert "out_of_scope" not in json.dumps(для_клиента, ensure_ascii=False)
+    assert channel.for_audience(передача, channel.STAFF)["reason_code"] == "out_of_scope"
+
+
+# ---------------------------------------------------------------------------
+# Сессия чата
+# ---------------------------------------------------------------------------
+
+
+def test_чат_открывается_по_ключу_виджета_и_выдаёт_защищённый_cookie(world, make_client):
+    клиент = make_client()
+    ответ = клиент.post(
+        "/api/chat/session",
+        {"widget_key": world.a.org.widget_key},
+        format="json",
+    )
+    assert ответ.status_code == 201, body_text(ответ)
+
+    cookie = ответ.cookies[COOKIE_NAME]
+    assert cookie["httponly"], "cookie сессии читается скриптами страницы"
+    assert cookie["samesite"].lower() == "lax"
+
+    # Организация взята из ключа виджета, а не из запроса, и сессия оказалась
+    # в организации A вместе со своим диалогом. Выборка идёт в контексте: вне
+    # него менеджер отказывает, и это правильно.
+    with organization_scope(world.a.org.id):
+        сессия = ClientSession.objects.get()
+    assert сессия.organization_id == world.a.org.id
+    assert str(сессия.dialog_id) == ответ.data["dialog_id"]
+    # Самого токена в базе нет, только отпечаток.
+    assert cookie.value not in сессия.token_hash
+    assert len(сессия.token_hash) == 64
+
+
+@pytest.mark.parametrize("ключ", ["", "не-существует", "00000000000000000000000000000000"])
+def test_негодный_ключ_виджета_не_открывает_чат(world, make_client, ключ):
+    ответ = make_client().post("/api/chat/session", {"widget_key": ключ}, format="json")
+    assert ответ.status_code == 400
+    assert error_of(ответ)["code"] == "E_VALIDATION"
+
+
+def test_отключённая_организация_не_открывает_чат(world, make_client):
+    world.a.org.is_active = False
+    world.a.org.save(update_fields=["is_active"])
+    ответ = make_client().post(
+        "/api/chat/session", {"widget_key": world.a.org.widget_key}, format="json"
+    )
+    assert ответ.status_code == 400, body_text(ответ)
+    # Ответ тот же, что у несуществующего ключа: иначе перебором выяснялось бы,
+    # какие организации существуют.
+    другой = make_client().post(
+        "/api/chat/session", {"widget_key": "не-существует"}, format="json"
+    )
+    assert ответ.content == другой.content
+
+
+@pytest.mark.parametrize("адрес", ["/api/chat/messages", "/api/chat/stream"])
+def test_без_cookie_сессии_чат_закрыт(world, make_client, адрес):
+    ответ = make_client().get(адрес)
+    assert ответ.status_code == 401
+    assert error_of(ответ)["code"] == "E_AUTH"
+
+
+def test_поддельный_токен_сессии_не_открывает_чат(world, make_client):
+    клиент = make_client()
+    клиент.cookies[COOKIE_NAME] = uuid.uuid4().hex * 2
+    ответ = клиент.get("/api/chat/messages")
+    assert ответ.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Обмен сообщениями
+# ---------------------------------------------------------------------------
+
+
+def _открыть_чат(make_client, org):
+    клиент = make_client()
+    ответ = клиент.post("/api/chat/session", {"widget_key": org.widget_key}, format="json")
+    assert ответ.status_code == 201, body_text(ответ)
+    return клиент, uuid.UUID(ответ.data["dialog_id"])
+
+
+def test_клиент_пишет_и_читает_только_свой_диалог(world, make_client):
+    клиент, dialog_id = _открыть_чат(make_client, world.a.org)
+
+    отправка = клиент.post("/api/chat/messages", {"text": "Здравствуйте"}, format="json")
+    assert отправка.status_code == 201, body_text(отправка)
+
+    чтение = клиент.get("/api/chat/messages")
+    assert чтение.status_code == 200
+    тексты = [m["text"] for m in чтение.data["items"]]
+    assert "Здравствуйте" in тексты
+
+    # Диалог в адресе не принимается: его неоткуда подменить. Попытка указать
+    # чужой диалог параметром ничего не меняет.
+    подмена = клиент.get(f"/api/chat/messages?dialog_id={world.b.dialog_id}")
+    assert подмена.status_code == 200
+    assert [m["text"] for m in подмена.data["items"]] == тексты
+    assert world.b.canary not in body_text(подмена)
+
+
+def test_пустое_сообщение_отвергается(world, make_client):
+    клиент, _ = _открыть_чат(make_client, world.a.org)
+    for значение in ("", "   ", None):
+        ответ = клиент.post("/api/chat/messages", {"text": значение}, format="json")
+        assert ответ.status_code == 400, f"{значение!r}: {ответ.status_code}"
+
+
+def test_сотрудник_перехватывает_и_отвечает_в_чат(world, make_client):
+    """Обмен в обе стороны: клиент пишет, сотрудник перехватывает и отвечает."""
+    чат, dialog_id = _открыть_чат(make_client, world.a.org)
+    чат.post("/api/chat/messages", {"text": "Нужен номер"}, format="json")
+
+    рабочее_место = make_client(world.a.staff)
+    перехват = рабочее_место.post(f"/api/dialogs/{dialog_id}/takeover", {}, format="json")
+    assert перехват.status_code == 200, body_text(перехват)
+    assert перехват.data["assigned_to_human"] == str(world.a.staff.id)
+
+    ответ = рабочее_место.post(
+        f"/api/dialogs/{dialog_id}/staff-messages",
+        {"text": "Подберу варианты"},
+        format="json",
+    )
+    assert ответ.status_code == 201, body_text(ответ)
+
+    # Клиент видит ответ сотрудника, но не его идентификатор.
+    чтение = чат.get("/api/chat/messages")
+    тексты = [m["text"] for m in чтение.data["items"]]
+    assert "Подберу варианты" in тексты
+    assert str(world.a.staff.id) not in body_text(чтение)
+
+
+def test_сотрудник_чужой_организации_не_перехватит_диалог(world, make_client):
+    """Порядок проверок: чужой диалог даёт 404, а не 403."""
+    _, dialog_id = _открыть_чат(make_client, world.a.org)
+    чужой = make_client(world.b.staff)
+    for адрес, тело in (
+        (f"/api/dialogs/{dialog_id}/takeover", {}),
+        (f"/api/dialogs/{dialog_id}/staff-messages", {"text": "привет"}),
+    ):
+        ответ = чужой.post(адрес, тело, format="json")
+        assert ответ.status_code == 404, f"{адрес}: {ответ.status_code}"
+        assert error_of(ответ)["code"] == "E_NOT_FOUND"
+
+
+# ---------------------------------------------------------------------------
+# Поток событий
+# ---------------------------------------------------------------------------
+
+
+def _прочитать_поток(ответ, предел: int = 50) -> list[str]:
+    """Собрать кадры потока, не дожидаясь его естественного конца."""
+    кадры = []
+    поток = ответ.streaming_content
+    try:
+        for кусок in поток:
+            кадры.append(кусок.decode("utf-8"))
+            if len(кадры) >= предел:
+                break
+    finally:
+        ответ.close()
+    return кадры
+
+
+@pytest.fixture
+def быстрый_поток(monkeypatch):
+    """Поток без ожиданий: иначе тест ждал бы опроса и предельного времени."""
+    monkeypatch.setattr(channel, "POLL_SECONDS", 0)
+    monkeypatch.setattr(channel, "MAX_STREAM_SECONDS", 0.5)
+    monkeypatch.setattr(channel, "HEARTBEAT_SECONDS", 1000)
+
+
+def test_канал_отдаёт_события_диалога_сотруднику(world, make_client, быстрый_поток):
+    чат, dialog_id = _открыть_чат(make_client, world.a.org)
+    чат.post("/api/chat/messages", {"text": "Первое"}, format="json")
+    чат.post("/api/chat/messages", {"text": "Второе"}, format="json")
+
+    ответ = make_client(world.a.staff).get(f"/api/dialogs/{dialog_id}/stream")
+    assert ответ.status_code == 200
+    assert ответ["Content-Type"] == "text/event-stream"
+
+    текст = "".join(_прочитать_поток(ответ))
+    assert "Первое" in текст and "Второе" in текст
+    assert "event: message.created" in текст
+    # Номер события обязателен: по нему браузер догоняет пропущенное.
+    assert "id: " in текст
+
+
+def test_канал_догоняет_с_указанного_номера(world, make_client, быстрый_поток):
+    чат, dialog_id = _открыть_чат(make_client, world.a.org)
+    чат.post("/api/chat/messages", {"text": "Первое"}, format="json")
+    второе = чат.post("/api/chat/messages", {"text": "Второе"}, format="json")
+
+    # Подписка с номером первого сообщения: второе обязано прийти, первое — нет.
+    рабочее_место = make_client(world.a.staff)
+    ответ = рабочее_место.get(
+        f"/api/dialogs/{dialog_id}/stream", HTTP_LAST_EVENT_ID=str(второе.data["version"] - 1)
+    )
+    текст = "".join(_прочитать_поток(ответ))
+    assert "Второе" in текст
+    assert "Первое" not in текст, "догон отдал уже полученное событие"
+
+
+def test_канал_клиента_не_отдаёт_перехват(world, make_client, быстрый_поток):
+    чат, dialog_id = _открыть_чат(make_client, world.a.org)
+    make_client(world.a.staff).post(f"/api/dialogs/{dialog_id}/takeover", {}, format="json")
+
+    ответ = чат.get("/api/chat/stream")
+    assert ответ.status_code == 200
+    текст = "".join(_прочитать_поток(ответ))
+    assert "dialog.taken" not in текст, "клиенту ушло событие перехвата"
+    assert str(world.a.staff.id) not in текст, "клиенту ушёл идентификатор сотрудника"
+
+
+def test_канал_чужого_диалога_даёт_404(world, make_client, быстрый_поток):
+    ответ = make_client(world.a.staff).get(f"/api/dialogs/{world.b.dialog_id}/stream")
+    assert ответ.status_code == 404
+    выдуманный = make_client(world.a.staff).get(f"/api/dialogs/{uuid.uuid4()}/stream")
+    assert выдуманный.status_code == 404
+    assert ответ.content == выдуманный.content
+
+
+def test_слишком_старый_номер_события_просит_перезагрузку(world, make_client, быстрый_поток, monkeypatch):
+    """ADR-0002: события старше суток не догоняются."""
+    чат, dialog_id = _открыть_чат(make_client, world.a.org)
+    чат.post("/api/chat/messages", {"text": "Первое"}, format="json")
+
+    monkeypatch.setattr(channel, "CATCHUP_LIMIT", channel.timezone.timedelta(seconds=-1))
+    ответ = make_client(world.a.staff).get(
+        f"/api/dialogs/{dialog_id}/stream", HTTP_LAST_EVENT_ID="1"
+    )
+    текст = "".join(_прочитать_поток(ответ))
+    assert "event: reload" in текст, текст[:200]

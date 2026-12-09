@@ -209,6 +209,54 @@ curl -b c.txt -X PATCH "http://127.0.0.1:8000/api/requests/<id>" \
 
 С токеном чужой объект даёт `404`, а свой — `405`: карточка пока только читается.
 
+### Веб-чат и канал событий
+
+Клиент не регистрируется: чат открывается по публичному ключу виджета организации, а
+токен сессии уходит в cookie с признаком `HttpOnly` (К-12). Ключ виджета видно в выводе
+`smoke` или так:
+
+```bash
+docker compose run --rm backend python -c "
+import django; django.setup()
+from axon.organizations.models import User
+print(User.objects.get(email='staff@axon.local').organization.widget_key)
+"
+```
+
+Дальше — обмен в обе стороны при открытом канале:
+
+```bash
+# третий подвох Windows: русский текст в командной строке curl уезжает в
+# однобайтовой кодировке, и сервер верно отвечает 400 на негодный UTF-8.
+# Тело запроса надо писать в файл:
+python -c "import io,json; io.open('m.json','w',encoding='utf-8').write(json.dumps({'text':'Здравствуйте'},ensure_ascii=False))"
+
+curl -c chat.txt -X POST http://127.0.0.1:8000/api/chat/session \
+  -H "Content-Type: application/json" --data "{\"widget_key\":\"<ключ>\"}"
+
+# в отдельном окне: поток событий своего диалога
+curl -N -b chat.txt "http://127.0.0.1:8000/api/chat/stream"
+
+# и пока он открыт — сообщение от клиента
+curl -b chat.txt -X POST http://127.0.0.1:8000/api/chat/messages \
+  -H "Content-Type: application/json" --data "@m.json"
+```
+
+Сотрудник со своей стороны перехватывает диалог и отвечает (нужен токен CSRF, см. выше):
+
+```bash
+curl -b c.txt -X POST "http://127.0.0.1:8000/api/dialogs/<dialog_id>/takeover" -H "X-CSRFToken: <токен>" -H "Referer: http://127.0.0.1:8000/"
+curl -b c.txt -X POST "http://127.0.0.1:8000/api/dialogs/<dialog_id>/staff-messages" -H "X-CSRFToken: <токен>" -H "Referer: http://127.0.0.1:8000/" -H "Content-Type: application/json" --data "@m.json"
+```
+
+**На что смотреть в потоке.** Клиенту приходят только сообщения, и номера событий в нём
+идут с пропусками: пропущен перехват диалога — клиент его не получает вовсе, по ADR-0002.
+Идентификатора сотрудника в данных клиента тоже нет, хотя сотруднику в том же событии он
+приходит. Поток сотрудника — `/api/dialogs/<dialog_id>/stream`.
+
+Переподключение делает браузер сам и присылает `Last-Event-ID`, поэтому пропущенное
+догоняется. В `curl` это можно повторить вручную: `-H "Last-Event-ID: 3"`.
+
 В PowerShell короче через встроенный клиент:
 
 ```powershell

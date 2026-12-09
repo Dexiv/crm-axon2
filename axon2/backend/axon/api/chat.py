@@ -1,0 +1,192 @@
+"""Веб-чат клиента: сессия, отправка и чтение сообщений, канал (К-12, ADR-0013).
+
+Клиент не регистрируется. Он открывает страницу чата, на которой есть публичный
+ключ виджета, и пишет. Первое обращение создаёт карточку клиента, диалог и сессию;
+токен сессии уходит в защищённый cookie.
+
+Что здесь важнее состава полей:
+
+* **организация берётся из сессии, никогда из запроса** (АИ-10). Ключ виджета
+  участвует только в создании сессии — это единственное место, где организация
+  определяется по значению из запроса, и оно же единственное, где иначе нельзя:
+  сессии ещё нет. Дальше ключ не читается;
+* **ключ виджета не секрет.** Он лишь говорит, к какой организации относится чат.
+  Секрет — токен сессии, и он уходит в cookie с признаком `HttpOnly`, поэтому
+  скрипты страницы прочитать его не могут: межсайтовый скриптинг не уводит чат;
+* **клиент работает только со своим диалогом.** Идентификатор диалога в запросе
+  не принимается вовсе — он берётся из сессии. Нечего подменять.
+"""
+
+from __future__ import annotations
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import NotAuthenticated, ValidationError
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from axon.api import channel
+from axon.api.views import ByPolicy
+from axon.clients.models import (
+    COOKIE_NAME,
+    SESSION_LIFETIME,
+    Client,
+    ClientSession,
+    new_token,
+    token_hash,
+)
+from axon.api.cards import MESSAGE_TYPES
+from axon.core.dialog.aggregate import MAX_MESSAGE_CHARS, Dialog
+from axon.core.events.models import load as load_events
+from axon.core.tenancy import organization_scope, system_scope
+from axon.organizations.models import Organization
+
+# Имя клиента по умолчанию: настоящее имя он может назвать позже сам или его
+# впишет сотрудник. Пустым оставить нельзя — карточка требует непустого имени.
+ANONYMOUS_NAME = "Клиент веб-чата"
+
+
+def _text(request) -> str:
+    text = (request.data or {}).get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValidationError({"text": "Текст сообщения обязателен"})
+    if len(text) > MAX_MESSAGE_CHARS:
+        raise ValidationError(
+            {"text": f"Сообщение длиннее {MAX_MESSAGE_CHARS} символов"}
+        )
+    return text
+
+
+def _session_or_401(request) -> ClientSession:
+    """Сессия клиента из cookie. Её устанавливает посредник (АИ-10)."""
+    session = getattr(request, "client_session", None)
+    if session is None:
+        raise NotAuthenticated("Сессия чата не найдена. Откройте чат заново.")
+    return session
+
+
+class ChatSessionView(APIView):
+    """Открыть чат: создать карточку клиента, диалог и сессию (К-12 п. 1)."""
+
+    authentication_classes: list = []
+    permission_classes = [ByPolicy]
+
+    def post(self, request):
+        widget_key = (request.data or {}).get("widget_key")
+        if not widget_key:
+            raise ValidationError({"widget_key": "Ключ виджета обязателен"})
+
+        # Организация ищется вне контекста тенанта: контекста ещё нет, он
+        # устанавливается по результату этого поиска. Это и есть то самое
+        # единственное место, про которое сказано в описании модуля.
+        with system_scope():
+            organization = Organization.objects.filter(
+                widget_key=widget_key, is_active=True
+            ).first()
+        if organization is None:
+            # Неизвестный или отключённый ключ отвечает одинаково: по разнице
+            # ответов перебором выяснялось бы, какие организации существуют.
+            raise ValidationError({"widget_key": "Чат недоступен"})
+
+        token = new_token()
+        with organization_scope(str(organization.id)):
+            with transaction.atomic():
+                client = Client.objects.create(full_name=ANONYMOUS_NAME)
+                dialog = Dialog.new()
+                dialog.open(
+                    client_id=client.id,
+                    # Версии профиля пока нет: модель появится у роли R3. Диалог
+                    # требует значение, поэтому подставляется идентификатор
+                    # карточки клиента как заведомо существующий. Это заглушка,
+                    # и она отмечена в журнале расхождений (Р-27).
+                    profile_version_id=client.id,
+                    channel="web",
+                    actor={"kind": "client"},
+                )
+                dialog.commit()
+                session = ClientSession.objects.create(
+                    client=client,
+                    dialog_id=dialog.id,
+                    token_hash=token_hash(token),
+                    expires_at=timezone.now() + SESSION_LIFETIME,
+                )
+
+        ответ = Response(
+            {"dialog_id": str(session.dialog_id), "version": dialog.version}, status=201
+        )
+        ответ.set_cookie(
+            COOKIE_NAME,
+            token,
+            max_age=int(SESSION_LIFETIME.total_seconds()),
+            httponly=True,
+            # На учебном стенде соединение без шифрования, и cookie с признаком
+            # Secure браузер бы не отдал. В рабочей сборке признак обязателен.
+            secure=not settings.DEBUG,
+            samesite="Lax",
+        )
+        return ответ
+
+
+class ChatMessagesView(APIView):
+    """Сообщения своего диалога: чтение и отправка."""
+
+    authentication_classes: list = []
+    permission_classes = [ByPolicy]
+
+    def get(self, request):
+        session = _session_or_401(request)
+        after = request.GET.get("after")
+        try:
+            after_version = max(0, int(after)) if after else 0
+        except (TypeError, ValueError):
+            raise ValidationError({"after": "Ожидается целое неотрицательное число"})
+
+        записи = load_events(
+            Dialog.aggregate_type, session.dialog_id, after_version=after_version
+        )
+        # Состав полей берётся из таблицы аудитории канала, а не собирается здесь
+        # заново: иначе чтение и поток однажды разойдутся в том, что видит клиент,
+        # и разойдутся тихо.
+        сообщения = []
+        for запись in записи:
+            if запись.event_type not in MESSAGE_TYPES:
+                continue
+            данные = channel.for_audience(запись, channel.CLIENT)
+            if данные is None:
+                continue
+            сообщения.append({"version": запись.version, **данные})
+
+        return Response(
+            {
+                "items": сообщения,
+                "version": записи[-1].version if записи else after_version,
+            }
+        )
+
+    def post(self, request):
+        session = _session_or_401(request)
+        text = _text(request)
+        dialog = Dialog.load(session.dialog_id)
+        message_id = dialog.receive_message(text=text, actor={"kind": "client"})
+        dialog.commit()
+        session.touch()
+        return Response(
+            {"message_id": str(message_id), "version": dialog.version}, status=201
+        )
+
+
+class ChatStreamView(APIView):
+    """Канал событий своего диалога (ADR-0002)."""
+
+    authentication_classes: list = []
+    permission_classes = [ByPolicy]
+
+    def get(self, request):
+        session = _session_or_401(request)
+        return channel.stream(
+            request,
+            aggregate_type=Dialog.aggregate_type,
+            aggregate_id=session.dialog_id,
+            audience=channel.CLIENT,
+        )

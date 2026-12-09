@@ -17,7 +17,8 @@ from django.http import (
 )
 
 from axon.api import errors
-from axon.core.tenancy import organization_scope
+from axon.clients.models import COOKIE_NAME, ClientSession, token_hash
+from axon.core.tenancy import organization_scope, system_scope
 
 
 class TenantContextMiddleware:
@@ -109,11 +110,31 @@ class TenantContextMiddleware:
         return None
 
     def _resolve_client_session(self, request: HttpRequest):
-        """Сессия клиента веб-чата по токену из cookie (К-12).
+        """Сессия клиента веб-чата по токену из cookie (К-12, ADR-0013).
 
-        Подключается вместе с моделью `ClientSession`. До этого момента возвращает
-        `None`: подменять это заглушкой, которая «что-нибудь вернёт», нельзя —
-        молчаливая подстановка организации и есть тот класс ошибок, против которого
-        написан инвариант АИ-10.
+        Поиск идёт по отпечатку токена, а не по самому токену: в базе хранится
+        только отпечаток, поэтому её выписка не даёт войти ни в одну сессию.
+
+        Выборка выполняется вне контекста организации — его как раз предстоит
+        установить по найденной сессии. Это не обход изоляции: отпечаток токена
+        уникален во всём кластере, и подобрать его нельзя, в нём 256 бит
+        случайности. Организация при этом берётся из записи сессии, а не из
+        запроса, как того требует АИ-10.
         """
-        return None
+        token = request.COOKIES.get(COOKIE_NAME)
+        if not token:
+            return None
+
+        with system_scope():
+            session = (
+                ClientSession.objects.filter(token_hash=token_hash(token))
+                .select_related("organization")
+                .first()
+            )
+        if session is None or not session.is_usable:
+            # Истёкшая и отозванная сессия ведут себя как отсутствующая: клиент
+            # получит отказ и откроет чат заново, создав новый диалог (К-12 п. 4).
+            return None
+        if not session.organization.is_active:
+            return None
+        return session

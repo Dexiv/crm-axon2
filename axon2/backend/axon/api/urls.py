@@ -1,8 +1,12 @@
-"""Адреса API."""
+"""Адреса API.
+
+Каждый маршрут обязан иметь объявленную политику в `axon/api/policy.py`: маршрут
+без политики закрыт, и это проверяет тест (RBAC-00).
+"""
 
 from django.urls import path
 
-from axon.api import cards, views
+from axon.api import cards, chat, views
 
 urlpatterns = [
     path("auth/login", views.LoginView.as_view(), name="login"),
@@ -20,4 +24,24 @@ urlpatterns = [
         cards.DialogMessagesView.as_view(),
         name="dialog-messages",
     ),
+    path(
+        "dialogs/<uuid:aggregate_id>/staff-messages",
+        cards.DialogStaffMessageView.as_view(),
+        name="dialog-staff-message",
+    ),
+    path(
+        "dialogs/<uuid:aggregate_id>/takeover",
+        cards.DialogTakeoverView.as_view(),
+        name="dialog-takeover",
+    ),
+    path(
+        "dialogs/<uuid:aggregate_id>/stream",
+        cards.DialogStreamView.as_view(),
+        name="dialog-stream",
+    ),
+    # Веб-чат клиента (К-12). Идентификатор диалога в адресах отсутствует
+    # намеренно: он берётся из сессии, поэтому подменять нечего.
+    path("chat/session", chat.ChatSessionView.as_view(), name="chat-session"),
+    path("chat/messages", chat.ChatMessagesView.as_view(), name="chat-messages"),
+    path("chat/stream", chat.ChatStreamView.as_view(), name="chat-stream"),
 ]

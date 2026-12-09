@@ -83,8 +83,31 @@ ROUTES: dict[str, Policy] = {
     # свой диалог от чужого для роли `client` невозможно. Пока связи нет, роль
     # закрыта целиком: отказ по умолчанию, а не угадывание. Клиентский доступ
     # придёт с сессией веб-чата (К-12, ADR-0013) вместе с проверкой client_id.
-    "dialog-card": Policy(roles=WORKPLACE, why="раздел рабочего места; К-12 ещё нет"),
-    "dialog-messages": Policy(roles=WORKPLACE, why="раздел рабочего места; К-12 ещё нет"),
+    "dialog-card": Policy(roles=WORKPLACE, why="раздел рабочего места"),
+    "dialog-messages": Policy(roles=WORKPLACE, why="раздел рабочего места"),
+    "dialog-staff-message": Policy(roles=WORKPLACE, why="пишет сотрудник, не клиент"),
+    "dialog-takeover": Policy(roles=WORKPLACE, why="перехват — действие сотрудника"),
+    "dialog-stream": Policy(roles=WORKPLACE, why="канал рабочего места"),
+    # Веб-чат клиента (К-12, ADR-0013). Доступен без сессии пользователя, но не
+    # без сессии чата: её проверяет сам обработчик по токену из cookie, и это не
+    # «ещё одна политика», а другая ось — у анонимного клиента роли нет вовсе.
+    #
+    # Открытие чата — единственный маршрут, которому не нужна и сессия чата: он
+    # её и создаёт. Поэтому `anonymous`, и поэтому у него ограничение частоты
+    # обращений (ADR-0013 п. 6) записано как обязательство в журнал.
+    "chat-session": Policy(
+        anonymous=True, roles=ALL_ROLES, why="создаёт сессию чата, до неё сессии нет"
+    ),
+    "chat-messages": Policy(
+        anonymous=True,
+        roles=ALL_ROLES,
+        why="работает по токену сессии чата из cookie, диалог берётся из сессии",
+    ),
+    "chat-stream": Policy(
+        anonymous=True,
+        roles=ALL_ROLES,
+        why="канал своего диалога по токену сессии чата",
+    ),
 }
 
 

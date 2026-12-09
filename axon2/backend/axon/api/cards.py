@@ -37,7 +37,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from axon.api import policy
+from axon.api import channel, policy
 from axon.core.dialog.aggregate import Dialog
 from axon.core.events.aggregate import Aggregate
 from axon.core.events.models import EventLog, current_version, load
@@ -241,3 +241,55 @@ class DialogMessagesView(AggregateCardView):
             "text": payload.get("text"),
             "at": _moment(event.occurred_at),
         }
+
+
+class DialogTakeoverView(AggregateCardView):
+    """Перехват диалога сотрудником (К-5).
+
+    Отдельный маршрут, а не признак в карточке: перехват — это действие со
+    своими правилами, а не правка поля. После него ассистент молчит (К-5 п. 3).
+    """
+
+    aggregate_class = Dialog
+
+    def post(self, request, aggregate_id: uuid.UUID):
+        диалог, _ = self._load(aggregate_id)
+        диалог.take_over(user_id=str(request.user.id))
+        диалог.commit()
+        return Response({"assigned_to_human": диалог.assigned_to_human,
+                         "version": диалог.version})
+
+
+class DialogStaffMessageView(AggregateCardView):
+    """Отправка сообщения сотрудником в диалог, который он ведёт."""
+
+    aggregate_class = Dialog
+
+    def post(self, request, aggregate_id: uuid.UUID):
+        диалог, _ = self._load(aggregate_id)
+        текст = (request.data or {}).get("text")
+        if not isinstance(текст, str) or not текст.strip():
+            raise ValidationError({"text": "Текст сообщения обязателен"})
+        message_id = диалог.send_staff_message(text=текст, user_id=str(request.user.id))
+        диалог.commit()
+        return Response(
+            {"message_id": str(message_id), "version": диалог.version}, status=201
+        )
+
+
+class DialogStreamView(AggregateCardView):
+    """Канал событий диалога для рабочего места (ADR-0002)."""
+
+    aggregate_class = Dialog
+
+    def get(self, request, aggregate_id: uuid.UUID):
+        # Проверка до создания потока: внутри тела отказ превратился бы в обрыв
+        # соединения вместо внятного кода, а порядок «тенант, затем роль» надо
+        # соблюсти так же, как на карточке.
+        self._require_found(aggregate_id)
+        return channel.stream(
+            request,
+            aggregate_type=Dialog.aggregate_type,
+            aggregate_id=aggregate_id,
+            audience=channel.STAFF,
+        )
