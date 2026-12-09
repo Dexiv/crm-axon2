@@ -68,6 +68,60 @@ ci/                конвейер сборки, линтеры инвариа�
 синхронный обработчик запроса физически не может вызвать модель; ядро не видит адаптеров,
 поэтому предметная область не протекает в общий код.
 
+## Как запустить
+
+Нужен только Docker. Ничего ставить в систему не надо.
+
+```bash
+cd вкр/axon2/deploy
+
+docker compose up -d db redis          # база и брокер
+docker compose run --rm backend python manage.py migrate
+docker compose up -d backend           # веб-сервер
+```
+
+Проверка живости: <http://127.0.0.1:8000/healthz> — должно вернуться
+`{"status": "ok", "database": "ok"}`.
+
+### Что можно потрогать прямо сейчас
+
+```bash
+# Демонстрация: изоляция тенантов и журнал событий на живой базе.
+# Создаёт две организации и пытается сделать всё, что архитектура обязана запретить.
+docker compose run --rm backend python manage.py smoke
+
+# Консоль Django — можно пробовать руками
+docker compose run --rm backend python manage.py shell
+
+# Прямо в базу
+docker compose exec db psql -U axon -d axon -c "\dt"
+docker compose exec db psql -U axon -d axon -c "SELECT * FROM event_log LIMIT 5;"
+
+# Попробовать изменить запись журнала напрямую — база должна отказать
+docker compose exec db psql -U axon -d axon \
+  -c "UPDATE event_log SET event_type='подделка' WHERE id=1;"
+
+# Линтеры архитектурных инвариантов
+cd .. && PYTHONUTF8=1 python ci/lint_invariants.py .
+PYTHONUTF8=1 python ci/test_lint_invariants.py
+```
+
+Остановить: `docker compose down`. Удалить данные вместе с томом:
+`docker compose down -v`.
+
+### Порты
+
+| Сервис | Адрес |
+|---|---|
+| Приложение | 127.0.0.1:8000 |
+| PostgreSQL | 127.0.0.1:55432 (пользователь и база `axon`, пароль `axon`) |
+| Redis | 127.0.0.1:56379 |
+
+Нестандартные порты у базы и брокера — чтобы стенд не конфликтовал с другими
+проектами на машине.
+
 ## Состояние
 
-Гейт 30 % в работе. Код ещё не запускается: заполняется каркас, решения фиксируются ADR.
+Гейт 30 % в работе. Поднимается и работает: изоляция тенантов, журнал событий,
+организации и пользователи, проверка живости. Дальше — агрегаты диалога и заявки,
+очередь ходов, профили и адаптеры.

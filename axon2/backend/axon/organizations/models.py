@@ -81,7 +81,12 @@ class User(AbstractBaseUser, PermissionsMixin):
         Organization, on_delete=models.PROTECT, related_name="users"
     )
 
-    email = models.EmailField()
+    # Почта уникальна глобально, а не в пределах организации. Так требует Django
+    # от поля входа, и это здесь правильный размен: иначе вход потребовал бы
+    # выбирать организацию до аутентификации — лишний экран и лишняя поверхность
+    # атаки ради редкого случая. Человек, работающий в двух компаниях, заводит
+    # две учётные записи; на изоляцию данных это никак не влияет.
+    email = models.EmailField(unique=True)
     full_name = models.CharField(max_length=255, blank=True)
     role = models.CharField(max_length=16, choices=Role.choices, default=Role.STAFF)
 
@@ -100,13 +105,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     class Meta:
         db_table = "users"
         constraints = [
-            # Почта уникальна в пределах организации, а не глобально: один
-            # человек может быть сотрудником двух компаний.
-            models.UniqueConstraint(
-                Lower("email"),
-                "organization",
-                name="users_org_email_lower_uq",
-            ),
+            # Регистр почты не должен создавать вторую учётную запись.
+            models.UniqueConstraint(Lower("email"), name="users_email_lower_uq"),
+            # Цель для составных внешних ключей из тенантных таблиц.
             models.UniqueConstraint(
                 fields=["organization", "id"], name="users_org_id_uq"
             ),
