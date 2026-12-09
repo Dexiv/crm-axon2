@@ -32,12 +32,12 @@ from __future__ import annotations
 import uuid
 from typing import Any, ClassVar
 
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from axon.api.views import IsStaff
+from axon.api import policy
 from axon.core.dialog.aggregate import Dialog
 from axon.core.events.aggregate import Aggregate
 from axon.core.events.models import EventLog, current_version, load
@@ -65,12 +65,17 @@ class AggregateCardView(APIView):
     aggregate_class: ClassVar[type[Aggregate]]
 
     def _check_order(self, found: bool) -> None:
-        """Шаги 2 и 3: сначала тенант, затем роль."""
+        """Шаги 2 и 3: сначала тенант, затем роль.
+
+        Роль спрашивается у таблицы политик по имени маршрута (RBAC-00), а не
+        задаётся здесь: иначе права карточек нельзя было бы сверить с матрицей
+        ТЗ, не читая этот файл.
+        """
         if not found:
             # Без подробностей: текст одинаков для чужого и несуществующего.
             raise NotFound()
-        if not IsStaff().has_permission(self.request, self):
-            raise PermissionDenied(IsStaff.message)
+        match = self.request.resolver_match
+        policy.require(getattr(match, "url_name", None), self.request.user)
 
     def _load(self, aggregate_id: uuid.UUID) -> tuple[Any, list[EventLog]]:
         """Агрегат и его события, если он есть в организации сессии."""

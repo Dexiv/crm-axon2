@@ -25,6 +25,7 @@ from rest_framework.views import exception_handler as drf_handler
 
 from axon.core.events.aggregate import AggregateNotFound, DomainError
 from axon.core.events.models import ConcurrencyError, VersionGap
+from axon.api.policy import RouteWithoutPolicy
 from axon.core.references import UnknownReference
 from axon.core.tenancy import TenantContextMissing, TenantMismatch
 
@@ -105,8 +106,10 @@ def handler(exc, context):
     # Отсутствие контекста организации — ошибка программиста, а не пользователя:
     # обработчик не установил тенанта. Наружу отдаём общую ошибку, в журнал —
     # подробность, чтобы это нашли и починили.
-    if isinstance(exc, TenantContextMissing):
-        logger.error("Контекст организации не установлен: %s", exc, exc_info=True)
+    # Маршрут без объявленной политики (RBAC-00) — ошибка программиста, как и
+    # отсутствие контекста организации. Наружу общая ошибка, в журнал — подробность.
+    if isinstance(exc, (TenantContextMissing, RouteWithoutPolicy)):
+        logger.error("Отказ по вине кода, не пользователя: %s", exc, exc_info=True)
         return Response(build("E_INTERNAL"), status=500)
 
     resolved = _resolve(exc)

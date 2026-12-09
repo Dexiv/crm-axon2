@@ -18,24 +18,36 @@ from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from axon.api import policy
 from axon.api.errors import build
 from axon.api.pagination import DialogCursorPagination, ListCursorPagination
 from axon.core.request.aggregate import Status
 from axon.projections.models import DialogListItem, RequestListItem
 
 
-class IsStaff(BasePermission):
-    """Рабочее место доступно администратору и сотруднику, но не клиенту."""
+class ByPolicy(BasePermission):
+    """Разрешение по объявленной политике маршрута (RBAC-00).
 
-    message = "Раздел доступен администратору и сотруднику"
+    Роль в коде обработчика не упоминается: она объявлена в `axon/api/policy.py`
+    по имени маршрута. Поэтому права можно перечислить и сверить с матрицей ТЗ,
+    а маршрут, которого в таблице нет, закрыт.
+
+    Применяется там, где объекта в запросе нет: списки, вход, сведения о себе.
+    У карточек проверка роли обязана идти ПОСЛЕ поиска объекта, иначе чужой
+    объект отдаст `403` вместо `404` (К-10, ADR-0021), — там политика
+    спрашивается из `AggregateCardView._check_order`.
+    """
 
     def has_permission(self, request, view) -> bool:
-        user = request.user
-        return bool(
-            user
-            and user.is_authenticated
-            and getattr(user, "role", None) in {"admin", "staff"}
-        )
+        # `require`, а не `allows`: он различает «нет сессии» (401) и «не та
+        # роль» (403), а DRF по возвращённому False всегда даёт один код.
+        policy.require(_route_name(request), request.user)
+        return True
+
+
+def _route_name(request) -> str | None:
+    match = getattr(request, "resolver_match", None)
+    return getattr(match, "url_name", None) if match else None
 
 
 # ─────────────────────────── заявки ───────────────────────────
@@ -59,7 +71,7 @@ class RequestListSerializer(serializers.ModelSerializer):
 class RequestListView(ListAPIView):
     serializer_class = RequestListSerializer
     pagination_class = ListCursorPagination
-    permission_classes = [IsStaff]
+    permission_classes = [ByPolicy]
 
     def get_queryset(self):
         # Выборка строится в методе, а не атрибутом класса: атрибут вычислился
@@ -109,7 +121,7 @@ class DialogListSerializer(serializers.ModelSerializer):
 class DialogListView(ListAPIView):
     serializer_class = DialogListSerializer
     pagination_class = DialogCursorPagination
-    permission_classes = [IsStaff]
+    permission_classes = [ByPolicy]
 
     def get_queryset(self):
         queryset = DialogListItem.objects.exclude(last_message_at=None)
@@ -131,8 +143,11 @@ class LoginView(APIView):
     передаются только почта и пароль.
     """
 
+    # Аутентификация отключена намеренно: сессии до входа нет, а проверка её
+    # отсутствия дала бы 401 на сам вход. Доступность без сессии при этом не
+    # «вписана молча», а объявлена в таблице политик как anonymous (RBAC-00).
     authentication_classes: list = []
-    permission_classes: list = []
+    permission_classes = [ByPolicy]
 
     def post(self, request):
         user = authenticate(
@@ -158,12 +173,16 @@ class LoginView(APIView):
 
 
 class LogoutView(APIView):
+    permission_classes = [ByPolicy]
+
     def post(self, request):
         logout(request)
         return Response(status=204)
 
 
 class WhoAmIView(APIView):
+    permission_classes = [ByPolicy]
+
     def get(self, request):
         user = request.user
         return Response(
