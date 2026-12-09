@@ -1,0 +1,21 @@
+# Ядро (ADR-0004)
+django>=5.2,<5.3
+djangorestframework>=3.16
+psycopg[binary]>=3.2
+django-environ>=0.12
+
+# Очередь и брокер (ADR-0001)
+celery>=5.4
+redis>=5.0
+
+# Описание API (ADR-0004)
+drf-spectacular>=0.28
+
+# Валидация профиля по JSON Schema (К-1)
+jsonschema>=4.23
+
+# Разработка и проверки
+pytest>=8.3
+pytest-django>=4.9
+import-linter>=2.1
+ruff>=0.8
