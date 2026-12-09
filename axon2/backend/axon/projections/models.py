@@ -22,7 +22,10 @@ from axon.core.tenancy import TenantModel
 class RequestListItem(TenantModel):
     """Строка списка заявок."""
 
-    id = models.UUIDField(primary_key=True)
+    # Идентификатор агрегата, а не первичный ключ: он уникален только внутри
+    # организации, потому что журнал допускает одинаковые идентификаторы у
+    # разных тенантов. Первичный ключ суррогатный.
+    aggregate_id = models.UUIDField()
     dialog_id = models.UUIDField(null=True, blank=True)
     profile_version_id = models.UUIDField(null=True, blank=True)
 
@@ -48,7 +51,7 @@ class RequestListItem(TenantModel):
         db_table = "proj_request_list"
         constraints = [
             models.UniqueConstraint(
-                fields=["organization", "id"], name="proj_request_org_id_uq"
+                fields=["organization", "aggregate_id"], name="proj_request_org_agg_uq"
             ),
             models.UniqueConstraint(
                 fields=["organization", "number"], name="proj_request_org_number_uq"
@@ -80,7 +83,8 @@ class RequestListItem(TenantModel):
 class DialogListItem(TenantModel):
     """Строка списка диалогов рабочего места сотрудника."""
 
-    id = models.UUIDField(primary_key=True)
+    # См. пояснение выше: идентификатор агрегата не может быть первичным ключом.
+    aggregate_id = models.UUIDField()
     client_id = models.UUIDField(null=True, blank=True)
     profile_version_id = models.UUIDField(null=True, blank=True)
     channel = models.CharField(max_length=32, blank=True)
@@ -103,7 +107,7 @@ class DialogListItem(TenantModel):
         db_table = "proj_dialog_list"
         constraints = [
             models.UniqueConstraint(
-                fields=["organization", "id"], name="proj_dialog_org_id_uq"
+                fields=["organization", "aggregate_id"], name="proj_dialog_org_agg_uq"
             )
         ]
         indexes = [

@@ -44,8 +44,7 @@ def handle(records: Iterable[EventLog]) -> None:
 
 
 def _next_request_number(organization_id) -> int:
-    manager = RequestListItem.all_objects if in_system_scope() else RequestListItem.objects
-    current = manager.filter(organization_id=organization_id).aggregate(
+    current = RequestListItem.objects.filter(organization_id=organization_id).aggregate(
         value=Max("number")
     )["value"]
     return (current or 0) + 1
@@ -53,10 +52,10 @@ def _next_request_number(organization_id) -> int:
 
 def _request_created(record: EventLog) -> None:
     payload = record.payload
-    RequestListItem.all_objects.update_or_create(
-        id=record.aggregate_id,
+    RequestListItem.objects.update_or_create(
+        organization_id=record.organization_id,
+        aggregate_id=record.aggregate_id,
         defaults={
-            "organization_id": record.organization_id,
             "dialog_id": payload.get("dialog_id"),
             "profile_version_id": payload.get("profile_version_id"),
             "status": "new",
@@ -95,7 +94,9 @@ def _request_assigned(record: EventLog) -> None:
 
 
 def _get_request(record: EventLog) -> RequestListItem | None:
-    return RequestListItem.all_objects.filter(id=record.aggregate_id).first()
+    return RequestListItem.objects.filter(
+        organization_id=record.organization_id, aggregate_id=record.aggregate_id
+    ).first()
 
 
 def _save_request(item: RequestListItem, record: EventLog) -> None:
@@ -103,8 +104,7 @@ def _save_request(item: RequestListItem, record: EventLog) -> None:
     item.source_version = record.version
     # Запись идёт в обход тенантного менеджера намеренно: построение проекции
     # работает от имени системы и уже знает организацию из самого события.
-    # инвариант АИ-10: разрешено, проекция строится по организации из события
-    RequestListItem.all_objects.filter(pk=item.pk).update(
+    RequestListItem.objects.filter(pk=item.pk).update(
         fields=item.fields,
         status=item.status,
         assignee_id=item.assignee_id,
@@ -118,10 +118,10 @@ def _save_request(item: RequestListItem, record: EventLog) -> None:
 
 def _dialog_opened(record: EventLog) -> None:
     payload = record.payload
-    DialogListItem.all_objects.update_or_create(
-        id=record.aggregate_id,
+    DialogListItem.objects.update_or_create(
+        organization_id=record.organization_id,
+        aggregate_id=record.aggregate_id,
         defaults={
-            "organization_id": record.organization_id,
             "client_id": payload.get("client_id"),
             "profile_version_id": payload.get("profile_version_id"),
             "channel": payload.get("channel") or "",
@@ -162,7 +162,9 @@ def _dialog_closed(record: EventLog) -> None:
 
 def _dialog_field(record: EventLog, name: str, default):
     value = (
-        DialogListItem.all_objects.filter(id=record.aggregate_id)
+        DialogListItem.objects.filter(
+            organization_id=record.organization_id, aggregate_id=record.aggregate_id
+        )
         .values_list(name, flat=True)
         .first()
     )
@@ -172,8 +174,9 @@ def _dialog_field(record: EventLog, name: str, default):
 def _update_dialog(record: EventLog, **changes) -> None:
     changes["updated_at"] = record.occurred_at
     changes["source_version"] = record.version
-    # инвариант АИ-10: разрешено, проекция строится по организации из события
-    DialogListItem.all_objects.filter(id=record.aggregate_id).update(**changes)
+    DialogListItem.objects.filter(
+        organization_id=record.organization_id, aggregate_id=record.aggregate_id
+    ).update(**changes)
 
 
 _HANDLERS = {
@@ -200,15 +203,12 @@ def rebuild() -> dict[str, int]:
     if not in_system_scope():
         raise RuntimeError("rebuild() вызывается только внутри system_scope()")
 
-    # инвариант АИ-10: разрешено, пересборка идёт поверх всех организаций
-    RequestListItem.all_objects.all().delete()
-    # инвариант АИ-10: разрешено, пересборка идёт поверх всех организаций
-    DialogListItem.all_objects.all().delete()
+    RequestListItem.objects.all().delete()
+    DialogListItem.objects.all().delete()
 
     processed = 0
     last_id = 0
-    # инвариант АИ-10: разрешено, пересборка идёт поверх всех организаций
-    for record in EventLog.all_objects.order_by("id").iterator(chunk_size=2000):
+    for record in EventLog.objects.order_by("id").iterator(chunk_size=2000):
         handler = _HANDLERS.get(record.event_type)
         if handler is not None:
             handler(record)
@@ -220,6 +220,6 @@ def rebuild() -> dict[str, int]:
     )
     return {
         "событий": processed,
-        "заявок": RequestListItem.all_objects.count(),
-        "диалогов": DialogListItem.all_objects.count(),
+        "заявок": RequestListItem.objects.count(),
+        "диалогов": DialogListItem.objects.count(),
     }

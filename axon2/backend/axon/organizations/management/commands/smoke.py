@@ -258,7 +258,7 @@ class Command(BaseCommand):
 
         self._section("10. Проекции обновляются сразу, без отдельного шага")
         with organization_scope(alpha.id):
-            row = RequestListItem.objects.filter(id=request.id).first()
+            row = RequestListItem.objects.filter(aggregate_id=request.id).first()
             self._check(
                 row is not None
                 and row.status == Status.IN_PROGRESS
@@ -267,7 +267,7 @@ class Command(BaseCommand):
                 f"дата {row.fields.get('check_in')}",
             )
 
-            card = DialogListItem.objects.filter(id=dialog.id).first()
+            card = DialogListItem.objects.filter(aggregate_id=dialog.id).first()
             self._check(
                 card is not None
                 and card.message_count == 3
@@ -278,29 +278,37 @@ class Command(BaseCommand):
 
         with organization_scope(beta.id):
             self._check(
-                RequestListItem.objects.filter(id=request.id).count() == 0,
+                RequestListItem.objects.filter(aggregate_id=request.id).count() == 0,
                 "чужая заявка в списке другой компании не видна",
             )
 
         self._section("11. Пересборка из журнала даёт то же состояние (ADR-0005)")
+        # Сравниваем только записи этого прогона: живые проекции построены для
+        # его событий, а в журнале лежат ещё и события прошлых запусков команды.
+        mine = [alpha.id, beta.id]
+
+        def snapshot_requests():
+            return {
+                str(r.aggregate_id): (r.status, r.fields, str(r.assignee_id))
+                for r in RequestListItem.objects.filter(organization_id__in=mine)
+            }
+
+        def snapshot_dialogs():
+            return {
+                str(d.aggregate_id): (
+                    d.message_count,
+                    str(d.assigned_to_human),
+                    d.closed,
+                )
+                for d in DialogListItem.objects.filter(organization_id__in=mine)
+            }
+
         with system_scope():
-            before_requests = {
-                str(r.id): (r.number, r.status, r.fields, str(r.assignee_id))
-                for r in RequestListItem.all_objects.all()
-            }
-            before_dialogs = {
-                str(d.id): (d.message_count, str(d.assigned_to_human), d.closed)
-                for d in DialogListItem.all_objects.all()
-            }
+            before_requests = snapshot_requests()
+            before_dialogs = snapshot_dialogs()
             result = rebuild()
-            after_requests = {
-                str(r.id): (r.number, r.status, r.fields, str(r.assignee_id))
-                for r in RequestListItem.all_objects.all()
-            }
-            after_dialogs = {
-                str(d.id): (d.message_count, str(d.assigned_to_human), d.closed)
-                for d in DialogListItem.all_objects.all()
-            }
+            after_requests = snapshot_requests()
+            after_dialogs = snapshot_dialogs()
 
         self._check(
             before_requests == after_requests,
