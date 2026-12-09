@@ -47,7 +47,11 @@ jobs:
 
     env:
       PYTHONUTF8: "1"
-      DJANGO_SETTINGS_MODULE: config.settings
+      # DJANGO_SETTINGS_MODULE здесь нет намеренно. Выставленный на всю задачу, он
+      # заставляет pytest-django поднимать Django на ЛЮБОМ запуске pytest, включая
+      # самопроверку линтера: та идёт из каталога axon2, где пакета `config` нет,
+      # и падает с «No module named 'config'». Тестам он не нужен — его задаёт
+      # backend/pytest.ini, где он и уместен.
       DJANGO_DEBUG: "0"
       DJANGO_SECRET_KEY: ci-only-not-a-secret
       POSTGRES_HOST: 127.0.0.1
@@ -70,7 +74,10 @@ jobs:
 
       - name: 1. Самопроверка линтера инвариантов
         working-directory: axon2
-        run: python -m pytest ci/test_lint_invariants.py -q
+        # `-p no:django`: линтер к Django отношения не имеет, и подключаемый модуль
+        # pytest-django здесь только мешает. Явный отказ делает шаг независимым от
+        # того, что окажется в окружении.
+        run: python -m pytest -p no:django ci/test_lint_invariants.py -q
 
       - name: 2. Линтер инвариантов (критерий 30.6)
         working-directory: axon2
