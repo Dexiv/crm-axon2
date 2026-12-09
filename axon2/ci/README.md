@@ -41,6 +41,21 @@ python ci/lint_invariants.py .
 
 # 3. Зависимости пакетов (нужен import-linter из requirements.txt).
 PYTHONPATH=backend lint-imports
+
+# 4. Тесты изоляции тенантов. Только в контейнере: нужна настоящая PostgreSQL,
+#    pytest-django создаёт и удаляет отдельную базу test_axon.
+cd deploy && docker compose run --rm -e DJANGO_DEBUG=0 backend python -m pytest tests -q
+```
+
+Если `import-linter` не установлен на машине, пункт 3 запускается в том же образе.
+Конфигурацию надо подать отдельным путём, а не монтировать внутрь `/app`: каталог
+`backend` уже смонтирован туда, и вложенная точка монтирования создаёт в нём пустой
+файл `.importlinter`, который потом попадает в изменения git.
+
+```bash
+cd deploy
+docker compose run --rm -v "$(pwd)/../.importlinter:/importlinter.ini:ro" \
+  backend sh -c 'cd /app && lint-imports --config /importlinter.ini'
 ```
 
 Код возврата линтера: `0` чисто, `1` есть нарушения, `2` не найден `backend/axon`.

@@ -28,6 +28,16 @@ class DomainError(RuntimeError):
     """Команда отклонена правилами предметной области."""
 
 
+class AggregateNotFound(DomainError):
+    """Команда отдана агрегату, которого нет в текущей организации.
+
+    Отдельный тип, а не просто `DomainError`, потому что наружу это другой ответ:
+    «не найдено» (404), а не «невозможно в текущем состоянии» (409). Чужой агрегат
+    загружается пустым — ровно как несуществующий, — и 409 сообщил бы клиенту, что
+    объект всё-таки есть. Это и есть утечка, которую запрещают К-10 и ADR-0021.
+    """
+
+
 class UnknownEvent(RuntimeError):
     """В журнале событие, которого агрегат не знает.
 
@@ -59,7 +69,7 @@ class Aggregate:
     @classmethod
     def load(cls, aggregate_id: uuid.UUID) -> Self:
         instance = cls(aggregate_id)
-        for record in load(aggregate_id, limit=10_000):
+        for record in load(cls.aggregate_type, aggregate_id, limit=10_000):
             instance._dispatch(record.event_type, record.payload)
             instance.version = record.version
         return instance

@@ -15,7 +15,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from axon.core.events.aggregate import Aggregate, DomainError
+from axon.core.events.aggregate import Aggregate, AggregateNotFound, DomainError
 
 # ТЗ 3.1.6: сообщения до 8 000 символов, превышение возвращает ошибку.
 # Это предел системы; профиль может задать меньший (К-1, assistant.max_message_chars).
@@ -209,8 +209,12 @@ class Dialog(Aggregate):
     # ─────────────────────────── вспомогательное ───────────────────────────
 
     def _require_open(self) -> None:
+        # Пустой агрегат — это либо несуществующий диалог, либо диалог чужой
+        # организации: его события отфильтрованы, и свёртка даёт то же самое.
+        # Поэтому отдельный тип ошибки, который наружу станет 404, а не 409
+        # (К-10, ADR-0021): 409 сообщил бы, что объект есть.
         if not self.exists:
-            raise DomainError("Диалог не открыт")
+            raise AggregateNotFound("Диалог не открыт")
         if self.closed:
             raise DomainError("Диалог закрыт")
 

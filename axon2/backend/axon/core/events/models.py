@@ -28,7 +28,7 @@ from axon.core.tenancy import (
     TenantModel,
     TenantQuerySet,
     in_system_scope,
-    require_current_organization_id,
+    organization_id_for_write,
 )
 
 VERSION_CONSTRAINT = "event_log_org_aggregate_version_uq"
@@ -54,6 +54,16 @@ class AggregateType(models.TextChoices):
     DIALOG = "dialog", "Диалог"
     REQUEST = "request", "Заявка"
     ASSISTANT_TURN = "assistant_turn", "Ход ассистента"
+
+
+class AggregateTypeMismatch(RuntimeError):
+    """Запись событий одного вида агрегата в агрегат другого вида.
+
+    Ошибка программиста, а не пользователя: вид агрегата выбирает серверный код, а
+    не запрос. Идентификатор из адреса сюда дойти не может — команда к агрегату
+    чужого вида увидит его пустым и откажет раньше. Поэтому ошибка не отображается
+    в код К-10 и уходит общей внутренней ошибкой, попадая в журнал целиком.
+    """
 
 
 class ConcurrencyError(RuntimeError):
@@ -214,10 +224,18 @@ def _is_version_conflict(exc: IntegrityError) -> bool:
     return VERSION_CONSTRAINT in str(exc)
 
 
-def current_version(aggregate_id: uuid.UUID) -> int:
-    """Номер последнего события агрегата в текущей организации. Ноль, если его нет."""
+def current_version(aggregate_type: str, aggregate_id: uuid.UUID) -> int:
+    """Номер последнего события агрегата в текущей организации. Ноль, если его нет.
+
+    Тип агрегата входит в условие, а не только идентификатор. Без него журнал — это
+    одно пространство идентификаторов на все виды агрегатов: `Dialog.load()` с
+    идентификатором заявки возвращал бы её события и падал на незнакомом типе, а
+    `append` с чужим типом молча дописывал бы события диалога в заявку.
+    """
     last = (
-        EventLog.objects.filter(aggregate_id=aggregate_id)
+        EventLog.objects.filter(
+            aggregate_type=aggregate_type, aggregate_id=aggregate_id
+        )
         .order_by("-version")
         .values_list("version", flat=True)
         .first()
@@ -248,13 +266,27 @@ def append(
     if not events:
         return []
 
-    organization_id = (
-        None if in_system_scope() else require_current_organization_id()
+    organization_id = organization_id_for_write()
+
+    # Один идентификатор не может принадлежать двум видам агрегатов. Без этой
+    # проверки события диалога дописались бы в заявку: тип в условии нумерации уже
+    # есть, поэтому версия чужого вида считалась бы нулевой, и запись упёрлась бы
+    # в уникальный индекс, сообщив о конфликте версий вместо путаницы агрегатов.
+    foreign_type = (
+        EventLog.objects.filter(aggregate_id=aggregate_id)
+        .exclude(aggregate_type=aggregate_type)
+        .values_list("aggregate_type", flat=True)
+        .first()
     )
+    if foreign_type is not None:
+        raise AggregateTypeMismatch(
+            f"Агрегат {aggregate_id} уже имеет тип {foreign_type!r}, "
+            f"запись событий типа {aggregate_type!r} в него запрещена"
+        )
 
     # Дыры в нумерации запрещены (К-11 п. 3): номер служит идентификатором события
     # в канале реального времени. Проверка дешёвая, индекс уже есть.
-    actual = current_version(aggregate_id)
+    actual = current_version(aggregate_type, aggregate_id)
     if actual != expected_version:
         raise VersionGap(
             f"Агрегат {aggregate_id}: ожидалась версия {expected_version}, "
@@ -282,7 +314,9 @@ def append(
             raise
         first = events[0]
         existing = EventLog.objects.filter(
-            aggregate_id=aggregate_id, version=expected_version + 1
+            aggregate_type=aggregate_type,
+            aggregate_id=aggregate_id,
+            version=expected_version + 1,
         ).first()
         is_replay = bool(
             existing
@@ -300,17 +334,28 @@ def append(
 
 
 def load(
-    aggregate_id: uuid.UUID, *, after_version: int = 0, limit: int = 1000
+    aggregate_type: str,
+    aggregate_id: uuid.UUID,
+    *,
+    after_version: int = 0,
+    limit: int = 1000,
 ) -> list[EventLog]:
     """События агрегата по возрастанию версии, не более `limit` штук.
+
+    Тип агрегата обязателен: см. пояснение в `current_version`. Идентификатор,
+    пришедший из адреса, не говорит о виде агрегата ничего, поэтому выборка только
+    по нему смешивает виды.
 
     Возвращает список, а не генератор: ленивый курсор, оставленный недочитанным в
     потоке канала реального времени, повис бы на стороне базы, а в асинхронном
     обработчике синхронный обход вообще невозможен.
     """
     return list(
-        EventLog.objects.filter(aggregate_id=aggregate_id, version__gt=after_version)
-        .order_by("version")[:limit]
+        EventLog.objects.filter(
+            aggregate_type=aggregate_type,
+            aggregate_id=aggregate_id,
+            version__gt=after_version,
+        ).order_by("version")[:limit]
     )
 
 

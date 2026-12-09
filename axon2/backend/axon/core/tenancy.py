@@ -10,14 +10,27 @@
 возвращается раньше, чем дело дойдёт до прав роли (К-10, шаги 2 и 3 нельзя менять
 местами).
 
-ЧЕГО ЭТОТ МОДУЛЬ НЕ ДЕЛАЕТ — важно понимать границу:
+ЧЕГО ЭТОТ МОДУЛЬ НЕ ДЕЛАЕТ — важно понимать границу. Каждый пункт закреплён красным
+тестом в `backend/tests/test_orm.py`, то есть это не предположения, а измеренное:
 
-* не защищает обходы через `_base_manager`: прямая связь (`message.dialog`),
-  `select_related`, `prefetch_related` по прямому ключу и соединения внутри `filter`
-  менеджер не применяют. От этого защищают составные внешние ключи в базе
-  (`FOREIGN KEY (organization_id, dialog_id) REFERENCES dialogs (organization_id, id)`),
-  которые создаются миграцией через `RunSQL`. `UniqueConstraint` ниже — только цель для
-  них: сама по себе она ничего не запрещает;
+* не защищает обходы через `_base_manager`. Этот менеджер по требованию Django не
+  фильтрует — иначе сломались бы проверки `PROTECT` и выборка связанных объектов, —
+  а через него идут `save()` существующей строки, `delete()` экземпляра и
+  `refresh_from_db()`. Все три работают по первичному ключу, поэтому объект,
+  собранный с чужим `pk` и своей организацией, захватывает, удаляет или читает чужую
+  строку. Проверка в `save()` ниже смотрит только на поле объекта и этого не ловит.
+  Закрывается защитой строк на уровне базы (RLS), а не кодом модуля;
+* не защищает прямую связь (`message.dialog`), `select_related`, `prefetch_related`
+  по прямому ключу и соединения внутри `filter`. От этого должны защищать составные
+  внешние ключи в базе
+  (`FOREIGN KEY (organization_id, dialog_id) REFERENCES dialogs (organization_id, id)`).
+  На сегодня таких ключей нет, потому что нет и самих тенантных связей: все ссылки
+  между агрегатами хранятся голыми UUID. `UniqueConstraint` ниже — только цель для
+  будущих ключей, сама по себе она ничего не запрещает. Обязательство завести ключ
+  вместе с первой связью записано в журнал расхождений;
+* не проверяет ссылки при записи: заявка принимает `dialog_id` чужой организации,
+  диалог — чужого клиента, перехват — чужого сотрудника. Это проверка уровня
+  агрегата, а не менеджера, и она ещё не написана;
 * не защищает `raw()`, прямой курсор и `extra()` — это ловит линтер инварианта АИ-10.
 """
 
@@ -61,10 +74,28 @@ def require_current_organization_id() -> str:
 
 @contextmanager
 def organization_scope(organization_id: str) -> Iterator[None]:
-    """Выполнить блок в контексте организации."""
+    """Выполнить блок в контексте организации.
+
+    Переход в другую организацию изнутри уже установленного контекста запрещён: это
+    то же повышение доступа, что и `system_scope()` внутри организации, только через
+    другой вход. Запрещать надо оба, иначе закрытая дверь ничего не значит.
+
+    Повторный вход в ту же организацию разрешён: он ничего не меняет, а встречается
+    при обёртывании потокового ответа.
+
+    Вход в организацию внутри `system_scope()` разрешён и сужает выборку до неё —
+    так работает сторожевая задача очереди (ADR-0001), обходящая организации по одной.
+    """
     if organization_id is None:
         raise ValueError("organization_scope требует идентификатор организации")
-    token = _current_organization_id.set(str(organization_id))
+    organization_id = str(organization_id)
+    current = _current_organization_id.get()
+    if current is not None and current != organization_id:
+        raise RuntimeError(
+            f"organization_scope({organization_id}) недопустим внутри контекста "
+            f"организации {current}: это повышение доступа до чужого тенанта"
+        )
+    token = _current_organization_id.set(organization_id)
     try:
         yield
     finally:
@@ -98,22 +129,45 @@ def in_system_scope() -> bool:
     return _system_scope.get()
 
 
+def organization_id_for_write() -> str | None:
+    """Организация, в которую пишется объект, либо `None` в системном контексте.
+
+    Порядок проверки важен и обратен привычному: сначала организация, потом система.
+    Внутри `system_scope()` можно войти в организацию, и тогда писать надо именно в
+    неё. Проверка «система раньше организации» означала бы, что сторожевая задача
+    очереди, обходящая организации по одной, пишет обезличенно.
+    """
+    organization_id = _current_organization_id.get()
+    if organization_id is not None:
+        return organization_id
+    if _system_scope.get():
+        return None
+    raise TenantContextMissing(
+        "Запись тенантного объекта вне контекста организации. "
+        "Установите organization_scope() или system_scope()."
+    )
+
+
 class TenantQuerySet(models.QuerySet):
     def for_current_tenant(self) -> "TenantQuerySet":
+        # Организация проверяется раньше системного контекста по той же причине,
+        # что и в organization_id_for_write: вход в организацию внутри system_scope()
+        # обязан сузить выборку до неё. Иначе сторожевая задача очереди, которая
+        # идёт по организациям по одной, на каждом шаге получала бы данные всех.
+        organization_id = _current_organization_id.get()
+        if organization_id is not None:
+            return self.filter(organization_id=organization_id)
         if _system_scope.get():
             return self
-        organization_id = _current_organization_id.get()
-        if organization_id is None:
-            raise TenantContextMissing(
-                f"Выборка {self.model.__name__} вне контекста организации. "
-                f"Установите organization_scope() или system_scope()."
-            )
-        return self.filter(organization_id=organization_id)
+        raise TenantContextMissing(
+            f"Выборка {self.model.__name__} вне контекста организации. "
+            f"Установите organization_scope() или system_scope()."
+        )
 
     def _guard_write(self, organization_id) -> None:
-        if _system_scope.get():
+        current = organization_id_for_write()
+        if current is None:
             return
-        current = require_current_organization_id()
         if organization_id is not None and str(organization_id) != current:
             raise TenantMismatch(
                 "Запись в чужую организацию запрещена: "
@@ -129,8 +183,8 @@ class TenantQuerySet(models.QuerySet):
         objs = list(objs)
         for obj in objs:
             self._guard_write(getattr(obj, "organization_id", None))
-            if obj.organization_id is None and not _system_scope.get():
-                obj.organization_id = require_current_organization_id()
+            if obj.organization_id is None:
+                obj.organization_id = organization_id_for_write()
         return super().bulk_create(objs, *args, **kwargs)
 
 
@@ -175,9 +229,9 @@ class TenantModel(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        if in_system_scope():
+        current = organization_id_for_write()
+        if current is None:
             return super().save(*args, **kwargs)
-        current = require_current_organization_id()
         if self.organization_id is None:
             self.organization_id = current
         elif str(self.organization_id) != current:

@@ -19,7 +19,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from axon.core.events.aggregate import Aggregate, DomainError
+from axon.core.events.aggregate import Aggregate, AggregateNotFound, DomainError
 
 
 class Status:
@@ -129,7 +129,7 @@ class Request(Aggregate):
         if to not in Status.ALL:
             raise DomainError(f"Неизвестный статус {to!r}")
         if not self.exists:
-            raise DomainError("Заявка не создана")
+            raise AggregateNotFound("Заявка не создана")
         if to == self.status:
             return
         allowed = TRANSITIONS[self.status]
@@ -201,6 +201,6 @@ class Request(Aggregate):
 
     def _require_active(self) -> None:
         if not self.exists:
-            raise DomainError("Заявка не создана")
+            raise AggregateNotFound("Заявка не создана")
         if self.status in Status.FINAL:
             raise DomainError(f"Заявка в завершённом статусе {self.status}")

@@ -79,15 +79,15 @@ class Command(BaseCommand):
                     NewEvent("message.received", {"text": "Здравствуйте"}, {"kind": "client"}),
                 ],
             )
-            version = current_version(dialog_alpha)
+            version = current_version("dialog", dialog_alpha)
             self._check(version == 2, f"записано 2 события, версия агрегата = {version}")
 
         self._section("2. Чужой диалог не виден и не доступен на запись")
         with organization_scope(beta.id):
-            seen = load(dialog_alpha)
+            seen = load("dialog", dialog_alpha)
             self._check(seen == [], f"чтение чужого диалога вернуло {len(seen)} событий")
 
-            version_from_beta = current_version(dialog_alpha)
+            version_from_beta = current_version("dialog", dialog_alpha)
             self._check(
                 version_from_beta == 0,
                 f"версия чужого агрегата из другой компании = {version_from_beta} "
@@ -102,7 +102,7 @@ class Command(BaseCommand):
             )
 
         with organization_scope(alpha.id):
-            after = current_version(dialog_alpha)
+            after = current_version("dialog", dialog_alpha)
             self._check(
                 after == 2,
                 f"после попытки чужой записи версия у владельца осталась {after}",
@@ -149,7 +149,7 @@ class Command(BaseCommand):
 
         self._section("5. Выборка без контекста организации падает громко")
         try:
-            current_version(dialog_alpha)
+            current_version("dialog", dialog_alpha)
             self._check(False, "выборка без контекста прошла — это дефект")
         except TenantContextMissing:
             self._check(True, "выборка без контекста организации отвергнута")
@@ -248,7 +248,7 @@ class Command(BaseCommand):
 
             history = [
                 e.payload
-                for e in load(request.id)
+                for e in load("request", request.id)
                 if e.event_type == "request.status_changed"
             ]
             self._check(

@@ -20,6 +20,7 @@ from rest_framework.views import APIView
 
 from axon.api.errors import build
 from axon.api.pagination import DialogCursorPagination, ListCursorPagination
+from axon.core.request.aggregate import Status
 from axon.projections.models import DialogListItem, RequestListItem
 
 
@@ -68,6 +69,16 @@ class RequestListView(ListAPIView):
 
         status = self.request.query_params.get("status")
         if status:
+            # Значение сверяется с перечнем, а не передаётся в выборку как есть.
+            # Неизвестный статус — это ошибка в запросе, и ответить на неё надо
+            # `400` с указанием поля, а не пустым списком, который выглядит как
+            # «заявок нет». Попутно это закрывает отказ базы на недопустимых
+            # символах: нулевой байт в тексте PostgreSQL не принимает, и запрос
+            # превращался во внутреннюю ошибку.
+            if status not in Status.ALL:
+                raise serializers.ValidationError(
+                    {"status": f"Допустимые значения: {', '.join(Status.ALL)}"}
+                )
             queryset = queryset.filter(status=status)
 
         if self.request.query_params.get("mine") == "1":

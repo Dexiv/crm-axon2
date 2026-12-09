@@ -23,13 +23,15 @@ from rest_framework import exceptions as drf
 from rest_framework.response import Response
 from rest_framework.views import exception_handler as drf_handler
 
-from axon.core.events.aggregate import DomainError
+from axon.core.events.aggregate import AggregateNotFound, DomainError
 from axon.core.events.models import ConcurrencyError, VersionGap
 from axon.core.tenancy import TenantContextMissing, TenantMismatch
 
 logger = logging.getLogger(__name__)
 
-# Соответствие исключений кодам К-10.
+# Соответствие исключений кодам К-10. Порядок ключей на поведение не влияет:
+# тип ищется обходом по MRO (см. `_resolve`), поэтому наследник всегда побеждает
+# родителя независимо от места в словаре.
 CODES: dict[type, tuple[str, int]] = {
     Http404: ("E_NOT_FOUND", 404),
     PermissionDenied: ("E_FORBIDDEN", 403),
@@ -40,9 +42,15 @@ CODES: dict[type, tuple[str, int]] = {
     drf.ValidationError: ("E_VALIDATION", 400),
     drf.Throttled: ("E_LIMIT_EXCEEDED", 429),
     DjangoValidation: ("E_VALIDATION", 400),
+    # Наследует DjangoValidation, но наружу обязан выглядеть как «не найдено»:
+    # иначе чужой объект отличим от несуществующего (К-10, ADR-0021).
     TenantMismatch: ("E_NOT_FOUND", 404),
     ConcurrencyError: ("E_CONFLICT", 409),
     VersionGap: ("E_CONFLICT", 409),
+    # Наследует DomainError. Команда, отданная агрегату, которого нет в текущей
+    # организации, — это «не найдено», а не «невозможно в текущем состоянии»:
+    # 409 сообщил бы, что объект существует.
+    AggregateNotFound: ("E_NOT_FOUND", 404),
     DomainError: ("E_CONFLICT", 409),
 }
 
@@ -67,6 +75,22 @@ def build(code: str, message: str | None = None, *, target=None, field=None, det
     return {"error": body}
 
 
+def _resolve(exc) -> tuple[str, int] | None:
+    """Код и статус К-10 по типу исключения.
+
+    Обход по MRO, а не перебор словаря. Перебор сопоставлял исключение с первым
+    подходящим ключом, и наследник проигрывал родителю, если тот стоял выше:
+    `TenantMismatch` наследует `ValidationError` и получал 400 вместо 404, то есть
+    чужой объект становился отличим от несуществующего. Обход по MRO идёт от самого
+    точного типа к базовому, поэтому порядок ключей словаря больше ничего не решает.
+    """
+    for klass in type(exc).__mro__:
+        found = CODES.get(klass)
+        if found is not None:
+            return found
+    return None
+
+
 def handler(exc, context):
     """Обработчик исключений DRF."""
     # Отсутствие контекста организации — ошибка программиста, а не пользователя:
@@ -76,11 +100,12 @@ def handler(exc, context):
         logger.error("Контекст организации не установлен: %s", exc, exc_info=True)
         return Response(build("E_INTERNAL"), status=500)
 
-    for exc_type, (code, status) in CODES.items():
-        if isinstance(exc, exc_type):
-            message = _message_for(exc, code)
-            details = _details_for(exc)
-            return Response(build(code, message, details=details), status=status)
+    resolved = _resolve(exc)
+    if resolved is not None:
+        code, status = resolved
+        message = _message_for(exc, code)
+        details = _details_for(exc)
+        return Response(build(code, message, details=details), status=status)
 
     response = drf_handler(exc, context)
     if response is not None:
@@ -94,6 +119,13 @@ def _message_for(exc, code: str) -> str:
     # Доменные ошибки сформулированы по-русски и предназначены человеку —
     # их показываем как есть. Остальное заменяем общей формулировкой, чтобы
     # не раскрывать устройство системы.
+    #
+    # Исключение — отсутствие агрегата: наружу идёт ровно тот же текст, что и у
+    # любого другого «не найдено». Формулировка вроде «заявка не создана» выдала бы,
+    # что искали именно заявку, а чужой объект обязан быть неотличим от
+    # несуществующего (К-10, ADR-0021).
+    if isinstance(exc, AggregateNotFound):
+        return HUMAN["E_NOT_FOUND"]
     if isinstance(exc, (DomainError, ConcurrencyError, VersionGap)):
         return str(exc)
     if isinstance(exc, drf.ValidationError):
