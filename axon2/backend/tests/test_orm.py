@@ -488,3 +488,37 @@ def test_iso_o17_на_тенантных_таблицах_включена_за�
         состояние = dict(cur.fetchall())
     выключено = sorted(name for name, включено in состояние.items() if not включено)
     assert not выключено, f"RLS выключен на таблицах: {выключено}"
+
+
+def test_iso_o18_каждая_тенантная_таблица_защищена_построчно(world):
+    """Сторож обязательства: новая тенантная таблица без политики валит прогон.
+
+    Таблицы не перечислены списком нарочно — список пришлось бы помнить, а
+    забытая строка в нём и есть та ошибка, которую тест должен ловить. Вместо
+    списка таблицы ищутся по колонке `organization_id`: если она есть, в таблице
+    лежат данные тенанта, и политика обязательна (ADR-0023).
+    """
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
+            "FROM information_schema.columns k "
+            "JOIN pg_class c ON c.relname = k.table_name "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public' "
+            "WHERE k.column_name = 'organization_id' AND k.table_schema = 'public' "
+            "AND c.relkind = 'r'"
+        )
+        таблицы = {имя: (включено, принудительно) for имя, включено, принудительно in cur.fetchall()}
+
+    assert таблицы, "контроль не пройден: тенантных таблиц не найдено вообще"
+
+    без_защиты = sorted(имя for имя, (вкл, _) in таблицы.items() if not вкл)
+    assert not без_защиты, (
+        f"Тенантные таблицы без построчной защиты: {без_защиты}. "
+        f"Включите политику миграцией через axon.core.rls (ADR-0023)"
+    )
+
+    без_принуждения = sorted(имя for имя, (_, прин) in таблицы.items() if not прин)
+    assert not без_принуждения, (
+        f"На таблицах нет FORCE ROW LEVEL SECURITY: {без_принуждения}. "
+        f"Без него владелец таблицы политике не подчиняется"
+    )

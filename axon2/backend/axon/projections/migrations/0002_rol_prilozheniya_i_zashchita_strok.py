@@ -43,58 +43,24 @@
 from django.conf import settings
 from django.db import migrations
 
+from axon.core import rls
+
 # Данные тенанта: отказ по умолчанию.
 TENANT_TABLES = ("event_log", "proj_request_list", "proj_dialog_list")
 
 # Справочники: имя таблицы и колонка, по которой сверяется организация.
 DIRECTORY_TABLES = (("organizations", "id"), ("users", "organization_id"))
 
-POLICY = "tenant_isolation"
-
-ORGANIZATION = "current_setting('axon.organization_id', true)"
-SYSTEM = "current_setting('axon.scope', true) = 'system'"
-# Настройка не выставлена: ни разу за сеанс (NULL) либо выставлена пустой.
-UNSET = f"coalesce({ORGANIZATION}, '') = ''"
-
-
-def _predicate(column: str, *, permit_unset: bool) -> str:
-    """Условие политики.
-
-    Порядок слагаемых повторяет порядок проверки в `axon.core.tenancy`: организация
-    важнее системной области. Разойдись эти порядки, фильтр приложения и политика
-    базы отвечали бы на один вопрос по-разному.
-    """
-    parts = [SYSTEM, f"{column}::text = {ORGANIZATION}"]
-    if permit_unset:
-        parts.insert(0, UNSET)
-    return "(" + "\n    OR ".join(parts) + ")"
-
-
-def _create_policy(cursor, table: str, column: str, *, permit_unset: bool) -> None:
-    predicate = _predicate(column, permit_unset=permit_unset)
-    cursor.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-    # Без FORCE владелец таблицы политике не подчиняется, а учебную и тестовую базу
-    # наполняет как раз владелец: защита проверялась бы не в той конфигурации.
-    cursor.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
-    cursor.execute(f"DROP POLICY IF EXISTS {POLICY} ON {table}")
-    cursor.execute(
-        f"CREATE POLICY {POLICY} ON {table} "
-        f"USING {predicate} WITH CHECK {predicate}"
-    )
-
-
 def _enable_rls(cursor) -> None:
     for table in TENANT_TABLES:
-        _create_policy(cursor, table, "organization_id", permit_unset=False)
+        rls.enable(cursor, table, permit_unset=False)
     for table, column in DIRECTORY_TABLES:
-        _create_policy(cursor, table, column, permit_unset=True)
+        rls.enable(cursor, table, column, permit_unset=True)
 
 
 def _disable_rls(cursor) -> None:
     for table in TENANT_TABLES + tuple(t for t, _ in DIRECTORY_TABLES):
-        cursor.execute(f"DROP POLICY IF EXISTS {POLICY} ON {table}")
-        cursor.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
-        cursor.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
+        rls.disable(cursor, table)
 
 
 def _create_role(cursor, name: str) -> None:

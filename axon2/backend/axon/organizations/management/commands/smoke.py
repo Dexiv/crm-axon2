@@ -37,6 +37,7 @@ from axon.core.tenancy import (
     organization_scope,
     system_scope,
 )
+from axon.clients.models import Client
 from axon.organizations.models import Organization, User
 from axon.projections.models import DialogListItem, RequestListItem
 from axon.projections.projector import rebuild
@@ -182,11 +183,27 @@ class Command(BaseCommand):
                 self._check(True, f"отвергнуто: {str(exc).splitlines()[0]}")
 
         profile_version = uuid.uuid4()
-        client = uuid.uuid4()
+        # Настоящая карточка клиента: ссылку на клиента агрегат диалога сверяет
+        # с организацией (ISO-06), и случайный идентификатор больше не проходит.
+        with organization_scope(alpha.id):
+            client = Client.objects.create(full_name="Иванов Иван").id
+            client_beta_id = None
+        with organization_scope(beta.id):
+            client_beta_id = Client.objects.create(full_name="Петров Пётр").id
 
         self._section("7. Агрегат диалога: переписка восстанавливается из журнала")
         with organization_scope(alpha.id):
             dialog = Dialog.new()
+            try:
+                Dialog.new().open(
+                    client_id=client_beta_id,
+                    profile_version_id=profile_version,
+                    channel="web",
+                )
+                self._check(False, "диалог открыт с карточкой чужого клиента — это дефект")
+            except UnknownReference as exc:
+                self._check(True, f"чужая карточка клиента отклонена: {exc}")
+
             dialog.open(
                 client_id=client, profile_version_id=profile_version, channel="web"
             )

@@ -39,6 +39,7 @@ from axon.core.tenancy import (
     organization_scope,
     system_scope,
 )
+from axon.clients.models import Client
 from axon.organizations.models import Organization, User
 
 # Одинаковые идентификаторы агрегатов в двух организациях.
@@ -172,7 +173,11 @@ def _seed(label: str) -> Tenant:
     staff = _make_user(org, label, "staff")
     client = _make_user(org, label, "client")
     canary = f"AXON-CANARY-PII-{label}"
-    client_card_id = uuid.uuid4()
+    # Настоящая карточка клиента, а не случайный идентификатор: ссылку на
+    # клиента агрегат диалога теперь сверяет с организацией (ISO-06, Р-24).
+    with organization_scope(org.id):
+        карточка = Client.objects.create(full_name=f"Клиент {label} {canary}")
+    client_card_id = карточка.id
     profile = uuid.uuid4()
 
     with organization_scope(org.id):
