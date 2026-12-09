@@ -153,21 +153,36 @@ def test_iso_o02_счётчики_и_агрегаты_считают_тольк�
 # Запись: чужая организация при создании и смена организации существующего
 # ---------------------------------------------------------------------------
 
+def чужая_организация(pk) -> Organization:
+    """Объект чужой организации, полученный ВНЕ контекста тенанта.
+
+    Изнутри контекста его уже не прочитать: политика базы на справочнике
+    организаций этого не даёт, и это правильно. Но попытку записи с таким объектом
+    всё равно надо проверять: в настоящем дефекте объект приходит из другого места —
+    из кеша, из задачи очереди, из соседнего обработчика — и попадает в запись,
+    выполняемую внутри контекста. Получаем его так же: заранее, снаружи.
+    """
+    with system_scope():
+        return Organization.objects.get(pk=pk)
+
+
 СОЗДАНИЕ = {
-    "create_organization_id": lambda b: RequestListItem.objects.create(**_поля(b)),
-    "create_organization": lambda b: RequestListItem.objects.create(
+    "create_organization_id": lambda b, org_b: RequestListItem.objects.create(**_поля(b)),
+    "create_organization": lambda b, org_b: RequestListItem.objects.create(
         **{
             **{k: v for k, v in _поля(b).items() if k != "organization_id"},
-            "organization": Organization.objects.get(pk=b),
+            "organization": org_b,
         }
     ),
-    "save": lambda b: _новая_заявка(b).save(),
-    "save_force_insert": lambda b: _новая_заявка(b).save(force_insert=True),
-    "bulk_create_одна": lambda b: RequestListItem.objects.bulk_create([_новая_заявка(b)]),
-    "get_or_create": lambda b: RequestListItem.objects.get_or_create(
+    "save": lambda b, org_b: _новая_заявка(b).save(),
+    "save_force_insert": lambda b, org_b: _новая_заявка(b).save(force_insert=True),
+    "bulk_create_одна": lambda b, org_b: RequestListItem.objects.bulk_create(
+        [_новая_заявка(b)]
+    ),
+    "get_or_create": lambda b, org_b: RequestListItem.objects.get_or_create(
         aggregate_id=uuid.uuid4(), defaults=_поля(b, без_ид=True)
     ),
-    "update_or_create": lambda b: RequestListItem.objects.update_or_create(
+    "update_or_create": lambda b, org_b: RequestListItem.objects.update_or_create(
         aggregate_id=uuid.uuid4(), defaults=_поля(b, без_ид=True)
     ),
 }
@@ -193,9 +208,10 @@ def _поля(org_id, без_ид=False):
 def test_iso_o03_создание_объекта_с_чужой_организацией_отвергается(world, способ):
     до_b = len(rows_in_db(RequestListItem, organization_id=world.b.org.id))
     до_a = len(rows_in_db(RequestListItem, organization_id=world.a.org.id))
+    org_b = чужая_организация(world.b.org.id)
     with organization_scope(world.a.org.id):
         with pytest.raises(TenantMismatch):
-            СОЗДАНИЕ[способ](world.b.org.id)
+            СОЗДАНИЕ[способ](world.b.org.id, org_b)
     assert len(rows_in_db(RequestListItem, organization_id=world.b.org.id)) == до_b
     assert len(rows_in_db(RequestListItem, organization_id=world.a.org.id)) == до_a
 
@@ -214,25 +230,30 @@ def test_iso_o04_bulk_create_со_смесью_своих_и_чужих_не_п�
 
 
 СМЕНА_ОРГАНИЗАЦИИ = {
-    "присвоить_и_save": lambda o, org_b, qs: (setattr(o, "organization_id", org_b), o.save()),
-    "присвоить_объект_и_save": lambda o, org_b, qs: (
-        setattr(o, "organization", Organization.objects.get(pk=org_b)),
+    "присвоить_и_save": lambda o, org_b, qs, объект_b: (
+        setattr(o, "organization_id", org_b),
         o.save(),
     ),
-    "save_update_fields": lambda o, org_b, qs: (
+    "присвоить_объект_и_save": lambda o, org_b, qs, объект_b: (
+        setattr(o, "organization", объект_b),
+        o.save(),
+    ),
+    "save_update_fields": lambda o, org_b, qs, объект_b: (
         setattr(o, "organization_id", org_b),
         o.save(update_fields=["organization"]),
     ),
-    "queryset_update_organization": lambda o, org_b, qs: qs.update(organization_id=org_b),
-    "queryset_update_объект": lambda o, org_b, qs: qs.update(
-        organization=Organization.objects.get(pk=org_b)
+    "queryset_update_organization": lambda o, org_b, qs, объект_b: qs.update(
+        organization_id=org_b
     ),
-    "bulk_update": lambda o, org_b, qs: (
+    "queryset_update_объект": lambda o, org_b, qs, объект_b: qs.update(
+        organization=объект_b
+    ),
+    "bulk_update": lambda o, org_b, qs, объект_b: (
         setattr(o, "organization_id", org_b),
         RequestListItem.objects.bulk_update([o], ["organization"]),
     ),
-    "update_or_create_defaults": lambda o, org_b, qs: RequestListItem.objects.update_or_create(
-        pk=o.pk, defaults={"organization_id": org_b}
+    "update_or_create_defaults": lambda o, org_b, qs, объект_b: (
+        RequestListItem.objects.update_or_create(pk=o.pk, defaults={"organization_id": org_b})
     ),
 }
 
@@ -240,6 +261,7 @@ def test_iso_o04_bulk_create_со_смесью_своих_и_чужих_не_п�
 @pytest.mark.parametrize("способ", sorted(СМЕНА_ОРГАНИЗАЦИИ))
 def test_iso_o05_смена_организации_существующего_объекта_отвергается(world, способ):
     pk = _чужие_pk(RequestListItem, world.a)[0]
+    объект_b = чужая_организация(world.b.org.id)
     with organization_scope(world.a.org.id):
         объект = RequestListItem.objects.get(pk=pk)
         with pytest.raises(TenantMismatch):
@@ -247,7 +269,10 @@ def test_iso_o05_смена_организации_существующего_о
             # исключения помечает внешнюю транзакцию как непригодную
             with transaction.atomic():
                 СМЕНА_ОРГАНИЗАЦИИ[способ](
-                    объект, world.b.org.id, RequestListItem.objects.filter(pk=pk)
+                    объект,
+                    world.b.org.id,
+                    RequestListItem.objects.filter(pk=pk),
+                    объект_b,
                 )
     assert rows_in_db(RequestListItem, pk=pk)[0].organization_id == world.a.org.id
 
@@ -368,16 +393,20 @@ def test_iso_o11_удаление_организации_защищено_и_н�
     видит данные всех организаций. Защита `PROTECT` обязана сработать и в чужом
     контексте, и без контекста."""
     до = len(rows_in_db(RequestListItem, organization_id=world.b.org.id))
-    for контекст in (None, world.a.org.id):
-        if контекст is None:
-            with pytest.raises(ProtectedError):
-                with transaction.atomic():
-                    world.b.org.delete()
-        else:
-            with organization_scope(контекст):
-                with pytest.raises(ProtectedError):
-                    with transaction.atomic():
-                        world.b.org.delete()
+
+    # Вне контекста отказ даёт `PROTECT`: сборщик видит строки всех организаций.
+    with pytest.raises(ProtectedError):
+        with transaction.atomic():
+            world.b.org.delete()
+
+    # Изнутри чужой организации отказ приходит раньше и по другой причине — как
+    # нарушение границы тенанта. Так и должно быть: дать сборщику обзор поверх
+    # тенантов значило бы повысить доступ, а не дать — значило бы, что у организации
+    # без данных удаление чужой записи прошло бы молча и успешно.
+    with organization_scope(world.a.org.id):
+        with pytest.raises((ProtectedError, TenantMismatch)):
+            with transaction.atomic():
+                world.b.org.delete()
     assert len(rows_in_db(RequestListItem, organization_id=world.b.org.id)) == до
     assert Organization.objects.filter(pk=world.b.org.id).exists()
 

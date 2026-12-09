@@ -60,10 +60,19 @@ AUTH_USER_MODEL = "organizations.User"
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.postgresql",
+        # Не стандартный движок, а надстройка над ним: перед работой курсора она
+        # сообщает базе текущую организацию, чтобы сработали политики построчной
+        # защиты. Подробности и границы этой защиты — в axon/infra/db/base.py.
+        "ENGINE": "axon.infra.db",
         "NAME": env("POSTGRES_DB", "axon"),
-        "USER": env("POSTGRES_USER", "axon"),
-        "PASSWORD": env("POSTGRES_PASSWORD", "axon"),
+        # Две роли, и это не избыточность. Владелец (POSTGRES_USER) создаёт таблицы
+        # и применяет миграции. Приложение работает ролью без прав суперпользователя
+        # и без владения таблицами: только у такой роли можно отобрать UPDATE,
+        # DELETE и TRUNCATE на журнале, как требует К-11 п. 1. Владелец вернул бы их
+        # себе сам. По умолчанию здесь владелец, чтобы `migrate` работал без
+        # дополнительных переменных; рабочему процессу AXON_DB_USER выставляется.
+        "USER": env("AXON_DB_USER", env("POSTGRES_USER", "axon")),
+        "PASSWORD": env("AXON_DB_PASSWORD", env("POSTGRES_PASSWORD", "axon")),
         "HOST": env("POSTGRES_HOST", "127.0.0.1"),
         "PORT": env("POSTGRES_PORT", "5432"),
         # Транзакция на запрос: смена статуса и запись события в истории

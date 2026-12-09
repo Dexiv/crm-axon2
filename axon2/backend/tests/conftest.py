@@ -21,11 +21,14 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from dataclasses import dataclass, field
 
 import pytest
-from django.db import connection
+from django.conf import settings
+from django.db import connection, connections
+from django.test.utils import setup_databases, teardown_databases
 from rest_framework.test import APIClient
 
 from axon.core.dialog.aggregate import Dialog
@@ -85,6 +88,63 @@ class World:
 
     def other(self, tenant: Tenant) -> Tenant:
         return self.b if tenant is self.a else self.a
+
+
+# ─────────────── роли базы: создаёт владелец, проверяется приложение ───────────────
+
+OWNER_ROLE = (
+    os.environ.get("POSTGRES_USER", "axon"),
+    os.environ.get("POSTGRES_PASSWORD", "axon"),
+)
+APP_ROLE = (
+    os.environ.get("AXON_DB_USER", "axon_app"),
+    os.environ.get("AXON_DB_PASSWORD", "axon_app"),
+)
+
+
+def _use_role(role: tuple[str, str]) -> None:
+    """Переключить подключение по умолчанию на указанную роль.
+
+    Словарь настроек правится на месте: именно на этот объект ссылается уже
+    созданная обёртка подключения, поэтому после закрытия подключение поднимется
+    с новыми данными без пересборки настроек Django.
+    """
+    user, password = role
+    for target in (settings.DATABASES["default"], connections.databases["default"]):
+        target["USER"] = user
+        target["PASSWORD"] = password
+    connections.close_all()
+
+
+@pytest.fixture(scope="session")
+def django_db_setup(django_db_blocker):
+    """Тестовая база создаётся владельцем, а проверяется ролью приложения.
+
+    Иначе часть проверок бессмысленна. `has_table_privilege` у владельца таблицы
+    всегда истинно, поэтому запрет изменять журнал (К-11 п. 1) на владельце проверить
+    нельзя в принципе. И политики построчной защиты: без `FORCE ROW LEVEL SECURITY`
+    владелец им не подчиняется, а проверять надо ту роль, которой работает приложение.
+
+    Поэтому: создание базы и миграции — под владельцем (ему нужно право создавать
+    базу и таблицы), сами тесты — под ролью приложения. Роль и права ей выдаёт
+    миграция `projections/0002`, она же выполняется в тестовой базе, так что
+    отдельной подготовки стенда не требуется.
+
+    Побочное следствие: эта замена отключает `--reuse-db` и прочие ключи
+    pytest-django, относящиеся к созданию базы.
+    """
+    _use_role(OWNER_ROLE)
+    with django_db_blocker.unblock():
+        конфигурация = setup_databases(verbosity=0, interactive=False)
+
+    _use_role(APP_ROLE)
+    try:
+        yield
+    finally:
+        # Удалять базу тоже владельцу: роль приложения этого права не имеет.
+        _use_role(OWNER_ROLE)
+        with django_db_blocker.unblock():
+            teardown_databases(конфигурация, verbosity=0)
 
 
 def _make_org(label: str) -> Organization:

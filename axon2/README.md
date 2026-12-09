@@ -76,9 +76,17 @@ ci/                конвейер сборки, линтеры инвариа�
 cd вкр/axon2/deploy
 
 docker compose up -d db redis          # база и брокер
-docker compose run --rm backend python manage.py migrate
+docker compose run --rm tools python manage.py migrate
 docker compose up -d backend           # веб-сервер
 ```
+
+Почему `tools`, а не `backend`: ролей базы две (ADR-0023). Миграции применяет владелец,
+а приложение работает ролью без прав суперпользователя — только у такой роли можно
+отобрать право изменять журнал событий, как требует К-11 п. 1. Владелец вернул бы его
+себе сам. Сервис `tools` — это тот же образ с правами владельца, он нужен для миграций
+и всего, что меняет схему или права; командой `up` он не поднимается.
+
+Роль приложения `axon_app` создаёт сама миграция, отдельного шага установки нет.
 
 Проверка живости: [http://127.0.0.1:8000/healthz](http://127.0.0.1:8000/healthz) — должно вернуться
 `{"status": "ok", "database": "ok"}`.
@@ -97,9 +105,32 @@ docker compose run --rm backend python manage.py shell
 docker compose exec db psql -U axon -d axon -c "\dt"
 docker compose exec db psql -U axon -d axon -c "SELECT * FROM event_log LIMIT 5;"
 
-# Попробовать изменить запись журнала напрямую — база должна отказать
+# Попробовать изменить запись журнала напрямую — база должна отказать.
+# Владельцу отказывает триггер неизменяемости:
 docker compose exec db psql -U axon -d axon \
   -c "UPDATE event_log SET event_type='подделка' WHERE id=1;"
+
+# А роли, которой работает приложение, отказывают права — в том числе на TRUNCATE,
+# который триггер не ловит, потому что действует на уровне таблицы (ADR-0023):
+docker compose exec -e PGPASSWORD=axon_app db psql -U axon_app -d axon \
+  -c "TRUNCATE event_log;"
+
+# Построчная защита: внутри организации не видно чужих строк даже в обход менеджера
+docker compose run --rm backend python -c "
+import django; django.setup()
+from axon.core.tenancy import organization_scope, system_scope
+from axon.projections.models import RequestListItem
+with system_scope():
+    всего = RequestListItem.all_objects.values_list('organization_id', flat=True).distinct()
+    орг = sorted({str(o) for o in всего})
+print('организаций в проекции:', len(орг))
+with organization_scope(орг[0]):
+    видно = {str(o) for o in RequestListItem.all_objects.values_list('organization_id', flat=True).distinct()}
+print('внутри одной организации all_objects видит организаций:', len(видно))
+"
+
+# Тесты изоляции тенантов (создаёт и удаляет отдельную базу test_axon)
+docker compose run --rm -e DJANGO_DEBUG=0 backend python -m pytest tests -q
 
 # Линтеры архитектурных инвариантов
 cd .. && PYTHONUTF8=1 python ci/lint_invariants.py .

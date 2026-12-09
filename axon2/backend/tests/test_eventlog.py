@@ -248,9 +248,22 @@ def test_iso_e11_orm_запрещает_изменение_и_удаление_�
         "DELETE FROM event_log",
     ],
 )
-def test_iso_e12_триггер_запрещает_update_и_delete_в_базе(world, sql):
+def test_iso_e12_база_запрещает_update_и_delete_журнала(world, sql):
     """Прямой SQL, мимо ORM: запрет обязан сработать на уровне базы (К-11 п. 1).
-    Проверяется причина отказа: это именно триггер журнала, а не случайная ошибка."""
+
+    Проверяется причина отказа, а не только сам отказ: случайная ошибка в запросе
+    сделала бы тест ложно зелёным. Допустимых причин две, и это не ослабление
+    проверки, а следствие того, что защиты стало две:
+
+    * `permission denied` — роль приложения лишена прав `UPDATE` и `DELETE` на
+      журнале. Эта преграда роли неподделываема: таблицей она не владеет;
+    * «только дописывается» — триггер журнала. Он остаётся единственной преградой
+      для владельца таблицы, которому прав хватает.
+
+    Права проверяются первыми, поэтому под ролью приложения ожидается первая
+    причина. Наличие триггера проверяется здесь же: без него путь владельца
+    остался бы открытым, а по правам этого не видно.
+    """
     до = snapshot_count()
     with connection.cursor() as cur:
         sid = transaction.savepoint()
@@ -259,8 +272,22 @@ def test_iso_e12_триггер_запрещает_update_и_delete_в_базе(
                 cur.execute(sql)
         finally:
             transaction.savepoint_rollback(sid)
-    assert "только дописывается" in str(ошибка.value), str(ошибка.value)
+    текст = str(ошибка.value).lower()
+    assert ("только дописывается" in текст) or ("permission denied" in текст), (
+        f"Отказ не по правам и не по триггеру журнала: {ошибка.value}"
+    )
     assert snapshot_count() == до
+
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
+            "WHERE c.relname = 'event_log' AND NOT t.tgisinternal"
+        )
+        триггеров = cur.fetchone()[0]
+    assert триггеров > 0, (
+        "На event_log нет триггера неизменяемости: владелец таблицы, которому прав "
+        "хватает, изменит журнал беспрепятственно"
+    )
 
 
 def snapshot_count() -> int:

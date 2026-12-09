@@ -11,6 +11,31 @@
 
 name: axon2
 
+# Две роли базы, и это не избыточность (К-11 п. 1, журнал Р-25).
+#
+# Владелец `POSTGRES_USER` создаёт таблицы и применяет миграции. Приложение работает
+# ролью `axon_app` без прав суперпользователя и без владения таблицами: только у такой
+# роли можно отобрать `UPDATE`, `DELETE` и `TRUNCATE` на журнале событий. Владелец
+# вернул бы эти права себе сам, поэтому для него запрет ничего не значит.
+#
+# Роль `axon_app` создаёт миграция `projections/0002`, она же выдаёт права и включает
+# политики построчной защиты. Отдельного шага установки нет.
+x-env-base: &env-base
+  DJANGO_SETTINGS_MODULE: config.settings
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-only-not-for-production}
+  POSTGRES_DB: ${POSTGRES_DB:-axon}
+  POSTGRES_USER: ${POSTGRES_USER:-axon}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-axon}
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  REDIS_URL: redis://redis:6379/0
+
+# Прикладная роль: ею работают веб-процесс и воркеры.
+x-env-app: &env-app
+  <<: *env-base
+  AXON_DB_USER: ${AXON_DB_USER:-axon_app}
+  AXON_DB_PASSWORD: ${AXON_DB_PASSWORD:-axon_app}
+
 services:
   db:
     image: postgres:17-alpine
@@ -55,16 +80,9 @@ services:
       dockerfile: deploy/Dockerfile
     image: axon2-backend:local
     environment:
-      DJANGO_SETTINGS_MODULE: config.settings
+      <<: *env-app
       DJANGO_DEBUG: "1"
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-only-not-for-production}
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
-      POSTGRES_DB: ${POSTGRES_DB:-axon}
-      POSTGRES_USER: ${POSTGRES_USER:-axon}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-axon}
-      POSTGRES_HOST: db
-      POSTGRES_PORT: "5432"
-      REDIS_URL: redis://redis:6379/0
     volumes:
       # Код примонтирован: правка видна без пересборки образа.
       - ../backend:/app
@@ -81,17 +99,32 @@ services:
           cpus: "1.5"
           memory: 3g
 
+  # Служебный запуск с правами владельца базы: миграции, а также всё, что меняет
+  # схему или права. Не поднимается командой `up`: это разовые запуски через
+  # `docker compose run --rm tools …`. Веб-процесс и воркеры сюда не смотрят.
+  tools:
+    image: axon2-backend:local
+    environment:
+      <<: *env-base
+      DJANGO_DEBUG: "0"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend,testserver
+    volumes:
+      - ../backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+    profiles: ["tools"]
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 3g
+
   worker_assistant:
     image: axon2-backend:local
     command: ["celery", "-A", "config", "worker", "-Q", "assistant", "-c", "4", "--loglevel=info"]
     environment:
-      DJANGO_SETTINGS_MODULE: config.settings
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-only-not-for-production}
-      POSTGRES_DB: ${POSTGRES_DB:-axon}
-      POSTGRES_USER: ${POSTGRES_USER:-axon}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-axon}
-      POSTGRES_HOST: db
-      REDIS_URL: redis://redis:6379/0
+      <<: *env-app
     volumes:
       - ../backend:/app
     depends_on:
@@ -108,13 +141,7 @@ services:
     image: axon2-backend:local
     command: ["celery", "-A", "config", "worker", "-Q", "service", "-c", "1", "--loglevel=info"]
     environment:
-      DJANGO_SETTINGS_MODULE: config.settings
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-only-not-for-production}
-      POSTGRES_DB: ${POSTGRES_DB:-axon}
-      POSTGRES_USER: ${POSTGRES_USER:-axon}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-axon}
-      POSTGRES_HOST: db
-      REDIS_URL: redis://redis:6379/0
+      <<: *env-app
     volumes:
       - ../backend:/app
     depends_on:
