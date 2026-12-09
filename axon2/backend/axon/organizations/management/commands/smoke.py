@@ -28,6 +28,9 @@ from axon.core.events.models import (
     current_version,
     load,
 )
+from axon.core.events.aggregate import DomainError
+from axon.core.dialog.aggregate import Dialog
+from axon.core.request.aggregate import Request, Status
 from axon.core.tenancy import (
     TenantContextMissing,
     organization_scope,
@@ -157,6 +160,99 @@ class Command(BaseCommand):
                 self._check(False, "system_scope внутри организации прошёл — это дефект")
             except RuntimeError as exc:
                 self._check(True, f"отвергнуто: {str(exc).splitlines()[0]}")
+
+        profile_version = uuid.uuid4()
+        client = uuid.uuid4()
+        staff = uuid.uuid4()
+
+        self._section("7. Агрегат диалога: переписка восстанавливается из журнала")
+        with organization_scope(alpha.id):
+            dialog = Dialog.new()
+            dialog.open(
+                client_id=client, profile_version_id=profile_version, channel="web"
+            )
+            dialog.receive_message(text="Нужен номер на двоих с 20 декабря")
+            dialog.send_assistant_message(text="Свободны стандарт и полулюкс")
+            dialog.commit()
+
+            restored = Dialog.load(dialog.id)
+            self._check(
+                restored.message_count == 2
+                and restored.profile_version_id == str(profile_version),
+                f"диалог восстановлен из журнала: сообщений {restored.message_count}, "
+                f"версия профиля закреплена",
+            )
+
+        self._section("8. После перехвата сотрудником ассистент молчит (К-5 п. 3)")
+        with organization_scope(alpha.id):
+            dialog = Dialog.load(dialog.id)
+            dialog.take_over(user_id=staff)
+            dialog.commit()
+
+            dialog = Dialog.load(dialog.id)
+            try:
+                dialog.send_assistant_message(text="Забронировал!")
+                self._check(False, "ассистент ответил после перехвата — это дефект")
+            except DomainError as exc:
+                self._check(True, f"ответ ассистента отклонён: {exc}")
+
+            dialog.send_staff_message(text="Здравствуйте, я помогу", user_id=staff)
+            dialog.commit()
+            self._check(
+                Dialog.load(dialog.id).message_count == 3,
+                "сообщение сотрудника прошло",
+            )
+
+        self._section("9. Заявка: исправление клиента и фиксация полей (ADR-0014)")
+        with organization_scope(alpha.id):
+            request = Request.new()
+            request.create(
+                dialog_id=dialog.id,
+                profile_version_id=profile_version,
+                fields={"check_in": "2026-12-20", "nights": 3, "guests": 2},
+            )
+            request.commit()
+
+            request = Request.load(request.id)
+            changed = request.update_fields(values={"check_in": "2026-12-21"})
+            request.commit()
+            self._check(
+                list(changed) == ["check_in"]
+                and changed["check_in"] == {"from": "2026-12-20", "to": "2026-12-21"},
+                f"исправление клиента записано как изменение: {changed['check_in']}",
+            )
+
+            request = Request.load(request.id)
+            request.lock_fields(
+                codes=["check_in", "nights"], operation_ref="BK-88"
+            )
+            request.commit()
+
+            request = Request.load(request.id)
+            try:
+                request.update_fields(values={"check_in": "2026-12-25"})
+                self._check(False, "правка зафиксированного поля прошла — это дефект")
+            except DomainError as exc:
+                self._check(True, f"правка после брони отклонена: {str(exc)[:80]}…")
+
+            request.change_status(to=Status.IN_PROGRESS)
+            request.commit()
+            request = Request.load(request.id)
+            try:
+                request.change_status(to=Status.NEW)
+                self._check(False, "обратный переход статуса прошёл — это дефект")
+            except DomainError as exc:
+                self._check(True, f"обратный переход отклонён: {str(exc)[:70]}…")
+
+            history = [
+                e.payload
+                for e in load(request.id)
+                if e.event_type == "request.status_changed"
+            ]
+            self._check(
+                history == [{"from": "new", "to": "in_progress"}],
+                f"история переходов — это выборка событий, а не вторая таблица: {history}",
+            )
 
         self.stdout.write("")
         if self.failures:

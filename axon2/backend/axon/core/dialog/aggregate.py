@@ -1,0 +1,222 @@
+"""Агрегат диалога (К-4, К-5, АИ-6).
+
+Диалог закреплён за версией профиля при создании и не меняет её: диалог, начатый
+на версии N, доигрывается на версии N даже после публикации новой (АИ-6). Иначе
+клиенту назвали бы одну цену, а подтвердили другую.
+
+Главное правило здесь — К-5 п. 3: после перехвата диалога сотрудником
+автоматические ответы прекращаются немедленно. Оно выражено не проверкой в
+обработчике, а отказом самого агрегата: команда отправки от ассистента
+отклоняется, пока диалог ведёт человек.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from axon.core.events.aggregate import Aggregate, DomainError
+
+# ТЗ 3.1.6: сообщения до 8 000 символов, превышение возвращает ошибку.
+# Это предел системы; профиль может задать меньший (К-1, assistant.max_message_chars).
+MAX_MESSAGE_CHARS = 8_000
+
+# К-4.2: закрытый перечень причин передачи сотруднику.
+HANDOFF_REASONS = frozenset(
+    {
+        "max_corrections",
+        "missing_data",
+        "out_of_scope",
+        "provider_error",
+        "timeout",
+        "client_request",
+    }
+)
+
+
+class Dialog(Aggregate):
+    aggregate_type = "dialog"
+
+    def _init_state(self) -> None:
+        self.client_id: str | None = None
+        self.profile_version_id: str | None = None
+        self.channel: str | None = None
+        self.assigned_to_human: str | None = None
+        self.handoff_reason: str | None = None
+        self.closed = False
+        self.message_count = 0
+
+    @property
+    def led_by_human(self) -> bool:
+        return self.assigned_to_human is not None
+
+    # ─────────────────────────── команды ───────────────────────────
+
+    def open(
+        self,
+        *,
+        client_id: str,
+        profile_version_id: str,
+        channel: str,
+        actor: dict[str, Any] | None = None,
+    ) -> None:
+        if self.exists:
+            raise DomainError("Диалог уже открыт")
+        self._emit(
+            "dialog.opened",
+            {
+                "client_id": str(client_id),
+                "profile_version_id": str(profile_version_id),
+                "channel": channel,
+            },
+            actor=actor or {"kind": "client"},
+        )
+
+    def receive_message(
+        self,
+        *,
+        text: str,
+        external_id: str | None = None,
+        actor: dict[str, Any] | None = None,
+    ) -> uuid.UUID:
+        self._require_open()
+        self._check_length(text)
+        message_id = uuid.uuid4()
+        self._emit(
+            "message.received",
+            {
+                "message_id": str(message_id),
+                "text": text,
+                "external_id": external_id,
+            },
+            actor=actor or {"kind": "client"},
+        )
+        return message_id
+
+    def send_assistant_message(
+        self, *, text: str, turn_id: uuid.UUID | None = None
+    ) -> uuid.UUID:
+        """Ответ ассистента.
+
+        Отклоняется, если диалог ведёт сотрудник (К-5 п. 3). Проверка стоит здесь,
+        а не в обработчике, потому что путей отправки может быть несколько, и в
+        прежней системе один из них проверку обошёл.
+        """
+        self._require_open()
+        if self.led_by_human:
+            raise DomainError(
+                "Диалог ведёт сотрудник: автоматические ответы остановлены (К-5 п. 3)"
+            )
+        self._check_length(text)
+        message_id = uuid.uuid4()
+        self._emit(
+            "message.sent",
+            {"message_id": str(message_id), "text": text, "author": "assistant"},
+            actor={"kind": "assistant"},
+            causation_id=turn_id,
+        )
+        return message_id
+
+    def send_staff_message(self, *, text: str, user_id: str) -> uuid.UUID:
+        self._require_open()
+        if self.assigned_to_human != str(user_id):
+            raise DomainError(
+                "Отправлять может только сотрудник, который ведёт диалог"
+            )
+        self._check_length(text)
+        message_id = uuid.uuid4()
+        self._emit(
+            "message.sent",
+            {"message_id": str(message_id), "text": text, "author": "staff"},
+            actor={"kind": "staff", "user_id": str(user_id)},
+        )
+        return message_id
+
+    def take_over(self, *, user_id: str) -> None:
+        """Перехват диалога сотрудником (К-5).
+
+        Повторный перехват тем же сотрудником безвреден и события не порождает:
+        иначе повтор нажатия кнопки плодил бы записи в журнале.
+        """
+        self._require_open()
+        if self.assigned_to_human == str(user_id):
+            return
+        if self.led_by_human:
+            raise DomainError("Диалог уже ведёт другой сотрудник")
+        self._emit(
+            "dialog.taken",
+            {"user_id": str(user_id)},
+            actor={"kind": "staff", "user_id": str(user_id)},
+        )
+
+    def release(self, *, user_id: str) -> None:
+        self._require_open()
+        if self.assigned_to_human != str(user_id):
+            raise DomainError("Вернуть диалог ассистенту может только ведущий сотрудник")
+        self._emit(
+            "dialog.released",
+            {"user_id": str(user_id)},
+            actor={"kind": "staff", "user_id": str(user_id)},
+        )
+
+    def handoff(self, *, reason_code: str, turn_id: uuid.UUID | None = None) -> None:
+        """Передача диалога сотруднику ассистентом (К-4.2)."""
+        self._require_open()
+        if reason_code not in HANDOFF_REASONS:
+            raise DomainError(
+                f"Причина {reason_code!r} не входит в перечень К-4.2. "
+                f"Расширение перечня — только новым ADR."
+            )
+        if self.led_by_human:
+            return
+        self._emit(
+            "dialog.handoff",
+            {"reason_code": reason_code},
+            actor={"kind": "assistant"},
+            causation_id=turn_id,
+        )
+
+    def close(self) -> None:
+        self._require_open()
+        self._emit("dialog.closed", {}, actor={"kind": "system"})
+
+    # ─────────────────────────── применение ───────────────────────────
+
+    def _apply_dialog_opened(self, payload: dict[str, Any]) -> None:
+        self.client_id = payload["client_id"]
+        self.profile_version_id = payload["profile_version_id"]
+        self.channel = payload["channel"]
+
+    def _apply_message_received(self, payload: dict[str, Any]) -> None:
+        self.message_count += 1
+
+    def _apply_message_sent(self, payload: dict[str, Any]) -> None:
+        self.message_count += 1
+
+    def _apply_dialog_taken(self, payload: dict[str, Any]) -> None:
+        self.assigned_to_human = payload["user_id"]
+        self.handoff_reason = None
+
+    def _apply_dialog_released(self, payload: dict[str, Any]) -> None:
+        self.assigned_to_human = None
+
+    def _apply_dialog_handoff(self, payload: dict[str, Any]) -> None:
+        self.handoff_reason = payload["reason_code"]
+
+    def _apply_dialog_closed(self, payload: dict[str, Any]) -> None:
+        self.closed = True
+
+    # ─────────────────────────── вспомогательное ───────────────────────────
+
+    def _require_open(self) -> None:
+        if not self.exists:
+            raise DomainError("Диалог не открыт")
+        if self.closed:
+            raise DomainError("Диалог закрыт")
+
+    @staticmethod
+    def _check_length(text: str) -> None:
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise DomainError(
+                f"Сообщение длиннее {MAX_MESSAGE_CHARS} символов (ТЗ 3.1.6)"
+            )
