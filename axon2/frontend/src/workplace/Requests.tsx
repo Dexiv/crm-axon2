@@ -140,6 +140,7 @@ export function Requests() {
 function RequestDetails({ id }: { id: string }) {
   const [карточка, setКарточка] = useState<RequestCard | null>(null);
   const [ошибка, setОшибка] = useState<ApiError | null>(null);
+  const [меняется, setМеняется] = useState<string | null>(null);
 
   const загрузить = useCallback(() => {
     api
@@ -159,7 +160,24 @@ function RequestDetails({ id }: { id: string }) {
 
   useEffect(загрузить, [загрузить]);
 
-  if (ошибка !== null) {
+  async function перевести(куда: string) {
+    setМеняется(куда);
+    setОшибка(null);
+    try {
+      await api.changeStatus(id, куда);
+      загрузить();
+    } catch (причина: unknown) {
+      setОшибка(
+        причина instanceof ApiError
+          ? причина
+          : new ApiError(0, { code: "E_INTERNAL", message: "Статус не изменён" }),
+      );
+    } finally {
+      setМеняется(null);
+    }
+  }
+
+  if (карточка === null && ошибка !== null) {
     return (
       <section className="card" aria-label="Заявка">
         <p className="error" role="alert">
@@ -178,6 +196,32 @@ function RequestDetails({ id }: { id: string }) {
         <h2>Заявка №{карточка.number}</h2>
         <p className="card__state">{статус(карточка.status)}</p>
       </header>
+
+      {карточка.available_transitions.length === 0 ? (
+        <p className="hint">
+          Статус завершённый: переходов из него нет.
+        </p>
+      ) : (
+        <div className="actions" role="group" aria-label="Сменить статус">
+          {карточка.available_transitions.map((куда) => (
+            <button
+              key={куда}
+              type="button"
+              className="button button--quiet"
+              disabled={меняется !== null}
+              onClick={() => void перевести(куда)}
+            >
+              {меняется === куда ? "Меняем…" : статус(куда)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {ошибка !== null && (
+        <p className="error" role="alert">
+          {ошибка.message}
+        </p>
+      )}
 
       <dl className="props">
         <dt>Создана</dt>

@@ -23,6 +23,8 @@ from __future__ import annotations
 import pytest
 from django.urls import get_resolver
 
+from tests.conftest import error_of
+
 pytestmark = pytest.mark.django_db
 
 # ---------------------------------------------------------------------------
@@ -157,3 +159,69 @@ def _имена_маршрутов_api() -> set[str]:
 
     обойти(get_resolver().url_patterns, "")
     return имена
+
+
+# ---------------------------------------------------------------------------
+# Смена статуса: правила переходов проверяет сервер, а не интерфейс
+# ---------------------------------------------------------------------------
+
+
+def test_смена_статуса_записывает_историю(world, make_client):
+    """ТЗ 3.1.2: история переходов — это события заявки, а не вторая таблица."""
+    клиент = make_client(world.a.staff)
+    адрес = f"/api/requests/{world.a.request_id}"
+
+    было = клиент.get(адрес).data
+    переходов_было = len(было["history"])
+    цель = было["available_transitions"][0]
+
+    ответ = клиент.post(f"{адрес}/status", {"to": цель}, format="json")
+    assert ответ.status_code == 200, ответ.content
+    assert ответ.data["status"] == цель
+
+    стало = клиент.get(адрес).data
+    assert стало["status"] == цель
+    assert len(стало["history"]) == переходов_было + 1
+    assert стало["history"][-1]["to"] == цель
+
+
+def test_запрещённый_переход_отклоняется_сервером(world, make_client):
+    """Интерфейс показывает только разрешённые переходы, но полагаться на это
+    нельзя: запрос уходит и мимо интерфейса."""
+    клиент = make_client(world.a.staff)
+    адрес = f"/api/requests/{world.a.request_id}"
+    разрешено = set(клиент.get(адрес).data["available_transitions"])
+    запрещено = {"new", "in_progress", "waiting_client", "done", "cancelled"} - разрешено
+
+    цель = sorted(запрещено)[0]
+    ответ = клиент.post(f"{адрес}/status", {"to": цель}, format="json")
+    assert ответ.status_code == 409, f"{цель}: {ответ.status_code}"
+    assert error_of(ответ)["code"] == "E_CONFLICT"
+
+
+def test_негодный_статус_отвергается_с_указанием_поля(world, make_client):
+    клиент = make_client(world.a.staff)
+    ответ = клиент.post(
+        f"/api/requests/{world.a.request_id}/status", {"to": "выдумка"}, format="json"
+    )
+    assert ответ.status_code == 400
+    assert error_of(ответ)["code"] == "E_VALIDATION"
+
+
+def test_смена_статуса_чужой_заявки_даёт_404(world, make_client):
+    """Порядок проверок тот же: тенант раньше роли и раньше правил перехода."""
+    клиент = make_client(world.a.staff)
+    ответ = клиент.post(
+        f"/api/requests/{world.b.request_id}/status",
+        {"to": "cancelled"},
+        format="json",
+    )
+    assert ответ.status_code == 404
+    assert error_of(ответ)["code"] == "E_NOT_FOUND"
+
+
+def test_клиенту_смена_статуса_закрыта(world, make_client):
+    ответ = make_client(world.a.client).post(
+        f"/api/requests/{world.a.request_id}/status", {"to": "cancelled"}, format="json"
+    )
+    assert ответ.status_code == 403

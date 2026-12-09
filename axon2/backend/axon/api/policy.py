@@ -78,6 +78,7 @@ ROUTES: dict[str, Policy] = {
     "request-list": Policy(roles=WORKPLACE, why="раздел рабочего места"),
     "dialog-list": Policy(roles=WORKPLACE, why="раздел рабочего места"),
     "request-card": Policy(roles=WORKPLACE, why="раздел рабочего места"),
+    "request-status": Policy(roles=WORKPLACE, why="смена статуса — действие сотрудника"),
     # Диалог и сообщения: по матрице 6.3 клиент читает СВОЙ диалог, но связи
     # «учётная запись клиента → карточка клиента» пока нет, а значит отличить
     # свой диалог от чужого для роли `client` невозможно. Пока связи нет, роль

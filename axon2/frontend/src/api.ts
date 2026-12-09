@@ -127,6 +127,8 @@ export interface RequestCard extends RequestListItem {
   profile_version_id: string | null;
   locked_fields: string[];
   version: number;
+  /** Куда статус может перейти отсюда. Считает сервер — см. cards.py. */
+  available_transitions: string[];
   history: {
     from: string | null;
     to: string | null;
@@ -165,6 +167,11 @@ export const api = {
       `/api/requests?limit=25${status ? `&status=${encodeURIComponent(status)}` : ""}`,
     ),
   requestCard: (id: string) => request<RequestCard>(`/api/requests/${id}`),
+  changeStatus: (id: string, to: string) =>
+    request<{ status: string; version: number }>(`/api/requests/${id}/status`, {
+      method: "POST",
+      body: { to },
+    }),
 
   dialogs: () => request<Page<DialogListItem>>("/api/dialogs?limit=25"),
   dialogCard: (id: string) => request<DialogCard>(`/api/dialogs/${id}`),

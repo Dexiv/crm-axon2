@@ -41,7 +41,7 @@ from axon.api import channel, policy
 from axon.core.dialog.aggregate import Dialog
 from axon.core.events.aggregate import Aggregate
 from axon.core.events.models import EventLog, current_version, load
-from axon.core.request.aggregate import Request
+from axon.core.request.aggregate import TRANSITIONS, Request, Status
 from axon.projections.models import RequestListItem
 
 # Сообщения среди событий диалога.
@@ -122,6 +122,13 @@ class RequestCardView(AggregateCardView):
                 # чтения, а не получать отказ после отправки формы.
                 "locked_fields": sorted(заявка.locked_fields),
                 "version": заявка.version,
+                # Разрешённые переходы считает сервер и присылает готовым
+                # списком. Повторять таблицу переходов во фронтенде нельзя: две
+                # копии правил расходятся, и расходятся тихо — интерфейс
+                # предложит переход, которого нет, или спрячет существующий.
+                # Запрет при этом всё равно за сервером: это подсказка, а не
+                # защита.
+                "available_transitions": list(TRANSITIONS[заявка.status]),
                 "created_at": _moment(события[0].occurred_at),
                 "updated_at": _moment(события[-1].occurred_at),
                 "history": self._history(события),
@@ -312,3 +319,31 @@ class DialogReleaseView(AggregateCardView):
         return Response(
             {"assigned_to_human": диалог.assigned_to_human, "version": диалог.version}
         )
+
+
+class RequestStatusView(AggregateCardView):
+    """Смена статуса заявки (ТЗ 3.1.2).
+
+    История переходов не ведётся отдельно: событие смены статуса и есть
+    запись истории. Поэтому рассогласование между статусом и его историей
+    невозможно — их нечему рассогласовать.
+
+    Правила переходов проверяет агрегат, а не этот обработчик. Интерфейс
+    показывает только разрешённые переходы, но полагаться на это нельзя:
+    запрос отправляется и мимо интерфейса.
+    """
+
+    aggregate_class = Request
+
+    def post(self, request, aggregate_id: uuid.UUID):
+        заявка, _ = self._load(aggregate_id)
+        куда = (request.data or {}).get("to")
+        if куда not in Status.ALL:
+            raise ValidationError(
+                {"to": f"Допустимые значения: {', '.join(Status.ALL)}"}
+            )
+        заявка.change_status(
+            to=куда, actor={"kind": "staff", "user_id": str(request.user.id)}
+        )
+        заявка.commit()
+        return Response({"status": заявка.status, "version": заявка.version})

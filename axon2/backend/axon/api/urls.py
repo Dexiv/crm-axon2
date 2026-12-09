@@ -18,6 +18,11 @@ urlpatterns = [
     # адрес просто не совпадает, и ответ — тот же `404` в формате К-10, что и у
     # несуществующего объекта. Проверять формат идентификатора в коде не нужно.
     path("requests/<uuid:aggregate_id>", cards.RequestCardView.as_view(), name="request-card"),
+    path(
+        "requests/<uuid:aggregate_id>/status",
+        cards.RequestStatusView.as_view(),
+        name="request-status",
+    ),
     path("dialogs/<uuid:aggregate_id>", cards.DialogCardView.as_view(), name="dialog-card"),
     path(
         "dialogs/<uuid:aggregate_id>/messages",
