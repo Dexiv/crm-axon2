@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     # Ядро и прикладные пакеты (ADR-0005, матрица зависимостей)
     "axon.organizations",
     "axon.core.events",
+    "axon.projections",
 ]
 
 MIDDLEWARE = [

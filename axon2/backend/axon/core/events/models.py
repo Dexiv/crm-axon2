@@ -33,6 +33,22 @@ from axon.core.tenancy import (
 
 VERSION_CONSTRAINT = "event_log_org_aggregate_version_uq"
 
+# Подписчики на запись событий. Нужны проекциям, чтобы обновляться в той же
+# транзакции, что и журнал. Направление зависимостей при этом сохраняется:
+# ядро не знает, кто подписан, подписчик приходит сам (матрица ADR-0005).
+_listeners: list[Any] = []
+
+
+def subscribe(listener) -> None:
+    """Подписаться на записанные события.
+
+    Подписчик вызывается внутри транзакции записи. Если он падает, падает и
+    запись события — это сознательно: проекция, молча отставшая от журнала,
+    хуже, чем отказ операции.
+    """
+    if listener not in _listeners:
+        _listeners.append(listener)
+
 
 class AggregateType(models.TextChoices):
     DIALOG = "dialog", "Диалог"
@@ -276,6 +292,9 @@ def append(
         raise ConcurrencyError(
             aggregate_id, expected_version + 1, is_replay=is_replay
         ) from exc
+
+    for listener in _listeners:
+        listener(rows)
 
     return rows
 

@@ -37,6 +37,8 @@ from axon.core.tenancy import (
     system_scope,
 )
 from axon.organizations.models import Organization
+from axon.projections.models import DialogListItem, RequestListItem
+from axon.projections.projector import rebuild
 
 OK = "  ✔"
 FAIL = "  ✘"
@@ -253,6 +255,64 @@ class Command(BaseCommand):
                 history == [{"from": "new", "to": "in_progress"}],
                 f"история переходов — это выборка событий, а не вторая таблица: {history}",
             )
+
+        self._section("10. Проекции обновляются сразу, без отдельного шага")
+        with organization_scope(alpha.id):
+            row = RequestListItem.objects.filter(id=request.id).first()
+            self._check(
+                row is not None
+                and row.status == Status.IN_PROGRESS
+                and row.fields.get("check_in") == "2026-12-21",
+                f"заявка в списке: №{row.number}, статус {row.status}, "
+                f"дата {row.fields.get('check_in')}",
+            )
+
+            card = DialogListItem.objects.filter(id=dialog.id).first()
+            self._check(
+                card is not None
+                and card.message_count == 3
+                and str(card.assigned_to_human) == str(staff),
+                f"диалог в списке: сообщений {card.message_count}, "
+                f"ведёт сотрудник",
+            )
+
+        with organization_scope(beta.id):
+            self._check(
+                RequestListItem.objects.filter(id=request.id).count() == 0,
+                "чужая заявка в списке другой компании не видна",
+            )
+
+        self._section("11. Пересборка из журнала даёт то же состояние (ADR-0005)")
+        with system_scope():
+            before_requests = {
+                str(r.id): (r.number, r.status, r.fields, str(r.assignee_id))
+                for r in RequestListItem.all_objects.all()
+            }
+            before_dialogs = {
+                str(d.id): (d.message_count, str(d.assigned_to_human), d.closed)
+                for d in DialogListItem.all_objects.all()
+            }
+            result = rebuild()
+            after_requests = {
+                str(r.id): (r.number, r.status, r.fields, str(r.assignee_id))
+                for r in RequestListItem.all_objects.all()
+            }
+            after_dialogs = {
+                str(d.id): (d.message_count, str(d.assigned_to_human), d.closed)
+                for d in DialogListItem.all_objects.all()
+            }
+
+        self._check(
+            before_requests == after_requests,
+            f"заявки совпали после пересборки ({len(after_requests)} шт.)",
+        )
+        self._check(
+            before_dialogs == after_dialogs,
+            f"диалоги совпали после пересборки ({len(after_dialogs)} шт.)",
+        )
+        self.stdout.write(
+            f"     пересобрано из {result['событий']} событий журнала"
+        )
 
         self.stdout.write("")
         if self.failures:
