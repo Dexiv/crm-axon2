@@ -331,3 +331,29 @@ def test_слишком_старый_номер_события_просит_пе
     )
     текст = "".join(_прочитать_поток(ответ))
     assert "event: reload" in текст, текст[:200]
+
+
+def test_повторное_открытие_чата_продолжает_тот_же_диалог(world, make_client):
+    """К-12 п. 4: новый диалог — следствие потери cookie, а не перезагрузки.
+
+    Без этого каждое обновление страницы чата заводило бы новую карточку
+    клиента, новый диалог и новую сессию, а переписка начиналась бы заново —
+    и это выглядело бы как потеря сообщений.
+    """
+    клиент, диалог = _открыть_чат(make_client, world.a.org)
+    клиент.post("/api/chat/messages", {"text": "Первое"}, format="json")
+
+    повтор = клиент.post(
+        "/api/chat/session",
+        {"widget_key": world.a.org.widget_key},
+        format="json",
+    )
+    assert повтор.status_code == 200, body_text(повтор)
+    assert повтор.data["dialog_id"] == str(диалог), "перезагрузка завела новый диалог"
+
+    with organization_scope(world.a.org.id):
+        assert ClientSession.objects.count() == 1, "создана вторая сессия"
+
+    # Переписка на месте.
+    тексты = [m["text"] for m in клиент.get("/api/chat/messages").data["items"]]
+    assert "Первое" in тексты

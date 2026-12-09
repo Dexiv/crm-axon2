@@ -38,7 +38,7 @@ from axon.clients.models import (
 )
 from axon.api.cards import MESSAGE_TYPES
 from axon.core.dialog.aggregate import MAX_MESSAGE_CHARS, Dialog
-from axon.core.events.models import load as load_events
+from axon.core.events.models import current_version, load as load_events
 from axon.core.tenancy import organization_scope, system_scope
 from axon.organizations.models import Organization
 
@@ -73,6 +73,22 @@ class ChatSessionView(APIView):
     permission_classes = [ByPolicy]
 
     def post(self, request):
+        # Сессия уже есть — отдаём её, а не заводим вторую. К-12 п. 4 говорит,
+        # что новый диалог появляется при ПОТЕРЕ cookie; перезагрузка страницы
+        # потерей не является. Без этой проверки каждое обновление чата плодило
+        # бы карточку клиента, диалог и сессию, а переписка начиналась заново.
+        existing = getattr(request, "client_session", None)
+        if existing is not None:
+            existing.touch()
+            return Response(
+                {
+                    "dialog_id": str(existing.dialog_id),
+                    "version": current_version(
+                        Dialog.aggregate_type, existing.dialog_id
+                    ),
+                }
+            )
+
         widget_key = (request.data or {}).get("widget_key")
         if not widget_key:
             raise ValidationError({"widget_key": "Ключ виджета обязателен"})
