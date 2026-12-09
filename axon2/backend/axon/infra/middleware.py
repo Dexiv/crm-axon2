@@ -1,0 +1,65 @@
+"""Посредники уровня запроса.
+
+`TenantContextMiddleware` — единственное место, где организация попадает в контекст.
+Это и есть точка исполнения инварианта АИ-10: организация берётся из сессии, никогда
+из тела или строки запроса.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from django.http import HttpRequest, HttpResponse
+
+from axon.infra.tenancy import organization_scope
+
+
+class TenantContextMiddleware:
+    """Устанавливает организацию текущего запроса.
+
+    Источников ровно два, и оба серверные:
+
+    * сессия сотрудника или администратора — организация берётся из учётной записи;
+    * сессия клиента веб-чата (К-12, ADR-0013) — организация берётся из записи сессии
+      по токену из защищённого cookie.
+
+    Ничего из запроса — ни `org_id` в теле, ни параметр в строке, ни заголовок — на
+    выбор организации не влияет. Попытка прочитать их где-либо, кроме этого пакета,
+    ловится линтером инварианта АИ-10.
+
+    Если ни один источник не дал организацию, контекст не устанавливается. Тогда любая
+    выборка тенантных данных упадёт с `TenantContextMissing` — громко и на разработке,
+    вместо тихой отдачи чужих данных.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        organization_id = self._resolve(request)
+        if organization_id is None:
+            return self.get_response(request)
+        with organization_scope(organization_id):
+            return self.get_response(request)
+
+    def _resolve(self, request: HttpRequest) -> str | None:
+        user = getattr(request, "user", None)
+        if user is not None and getattr(user, "is_authenticated", False):
+            return str(user.organization_id)
+
+        client_session = self._resolve_client_session(request)
+        if client_session is not None:
+            request.client_session = client_session
+            return str(client_session.organization_id)
+
+        return None
+
+    def _resolve_client_session(self, request: HttpRequest):
+        """Сессия клиента веб-чата по токену из cookie (К-12).
+
+        Подключается вместе с моделью `ClientSession`. До этого момента возвращает
+        `None`: веб-чат ещё не реализован, и подменять это заглушкой, которая
+        «что-нибудь вернёт», нельзя — молчаливая подстановка организации и есть тот
+        класс ошибок, против которого написан инвариант АИ-10.
+        """
+        return None

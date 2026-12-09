@@ -1,0 +1,140 @@
+"""Настройки AXON-2.
+
+Решения зафиксированы в ADR-0004 (стек) и ADR-0001 (очередь и пулы воркеров).
+Значения, зависящие от окружения, берутся из переменных среды: ключи и пароли
+в репозитории не хранятся (ТЗ 3.3.2).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def env(name: str, default: str | None = None, *, required: bool = False) -> str:
+    value = os.environ.get(name, default)
+    if required and not value:
+        raise RuntimeError(
+            f"Переменная окружения {name} обязательна. См. .env.example."
+        )
+    return value or ""
+
+
+# ─────────────────────────── основное ───────────────────────────
+
+SECRET_KEY = env("DJANGO_SECRET_KEY", "dev-only-not-for-production")
+DEBUG = env("DJANGO_DEBUG", "0") == "1"
+ALLOWED_HOSTS = [h for h in env("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h]
+
+INSTALLED_APPS = [
+    "django.contrib.contenttypes",
+    "django.contrib.auth",
+    "django.contrib.sessions",
+    "django.contrib.staticfiles",
+    "rest_framework",
+    "drf_spectacular",
+    # Ядро и прикладные пакеты (ADR-0005, матрица зависимостей)
+    "axon.organizations",
+    "axon.core.events",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # Устанавливает организацию текущего запроса из сессии (АИ-10).
+    # Обязан идти после аутентификации и до любых обработчиков.
+    "axon.infra.middleware.TenantContextMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+AUTH_USER_MODEL = "organizations.User"
+
+# ─────────────────────────── база данных ───────────────────────────
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": env("POSTGRES_DB", "axon"),
+        "USER": env("POSTGRES_USER", "axon"),
+        "PASSWORD": env("POSTGRES_PASSWORD", "axon"),
+        "HOST": env("POSTGRES_HOST", "127.0.0.1"),
+        "PORT": env("POSTGRES_PORT", "5432"),
+        # Транзакция на запрос: смена статуса и запись события в истории
+        # обязаны быть атомарны (К-11, ТЗ 3.1.2).
+        "ATOMIC_REQUESTS": True,
+        "CONN_MAX_AGE": 60,
+    }
+}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# ─────────────────────────── время и язык ───────────────────────────
+
+# АИ-9: в базе время всегда в UTC. Часовой пояс показа берётся из профиля
+# организации, а не из настроек приложения.
+TIME_ZONE = "UTC"
+USE_TZ = True
+
+# ТЗ 3.3.3: интерфейс и контрольные диалоги на русском языке.
+LANGUAGE_CODE = "ru-ru"
+USE_I18N = True
+
+# ─────────────────────────── очередь ───────────────────────────
+
+# ADR-0001: два пула, они не смешиваются. Тяжёлая обслуживающая задача не
+# должна занимать слот хода ассистента, иначе срок 60 с нарушается по причине,
+# не связанной с моделью.
+CELERY_BROKER_URL = env("REDIS_URL", "redis://127.0.0.1:6379/0")
+CELERY_RESULT_BACKEND = None
+CELERY_TASK_DEFAULT_QUEUE = "service"
+CELERY_TASK_ROUTES = {
+    "axon.workers.assistant.*": {"queue": "assistant"},
+}
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+
+# Срок хода ассистента (ТЗ 3.4.2). Хранится в самой записи хода, здесь —
+# значение по умолчанию для новых ходов.
+ASSISTANT_TURN_DEADLINE_SECONDS = 60
+ASSISTANT_TIMEOUT_NOTICE_SECONDS = 5
+ASSISTANT_MAX_CORRECTIONS = 2
+
+# ─────────────────────────── API ───────────────────────────
+
+REST_FRAMEWORK = {
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "EXCEPTION_HANDLER": "axon.api.errors.handler",
+    "UNAUTHENTICATED_USER": None,
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "AXON-2",
+    "VERSION": "0.1.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+}
+
+# ─────────────────────────── безопасность ───────────────────────────
+
+# ТЗ 3.3.2: хеширование паролей. Параметры подбираются замером на целевом
+# сервере (вопрос В-13 журнала расхождений).
+PASSWORD_HASHERS = [
+    "django.contrib.auth.hashers.Argon2PasswordHasher",
+    "django.contrib.auth.hashers.PBKDF2PasswordHasher",
+]
+
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_CONTENT_TYPE_NOSNIFF = True
+
+# Сессия клиента веб-чата (К-12, ADR-0013).
+CLIENT_SESSION_TTL_DAYS = 30
+CLIENT_SESSION_COOKIE = "axon_client"
+
+STATIC_URL = "static/"
