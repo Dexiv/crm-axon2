@@ -1,0 +1,1 @@
+{"root":["./src/messagelist.tsx","./src/api.ts","./src/ping.ts","./src/useeventstream.ts","./src/chat/chatwidget.tsx","./src/chat/main.tsx","./src/workplace/loginform.tsx","./src/workplace/workplace.tsx","./src/workplace/main.tsx","./vite.config.ts","./vitest.setup.ts"],"version":"5.9.3"}

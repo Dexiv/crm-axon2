@@ -1,0 +1,198 @@
+// Единственная точка обращения к серверу.
+//
+// Почему не вызывать `fetch` из компонентов: формат ошибки задан контрактом К-10,
+// и разбирать его в каждом месте значит однажды разобрать иначе. Здесь он
+// разбирается один раз, и наружу выходит `ApiError` с кодом, сообщением и
+// указателем на поле — тем самым, по которому ошибку ставят рядом с полем
+// (критерий 30.8, ADR-0019).
+//
+// Сессия живёт в cookie, выставленной сервером, и во фронтенде не хранится
+// нигде: ни в `localStorage`, ни в памяти. Поэтому запросы идут с
+// `credentials: "same-origin"`, а токен сессии коду страницы недоступен.
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+  field?: string;
+  target?: string;
+  details?: Record<string, unknown>;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  /** Указатель JSON Pointer на поле, из-за которого отказ, например `/text`. */
+  readonly field: string | undefined;
+
+  constructor(status: number, body: ApiErrorBody) {
+    super(body.message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = body.code;
+    this.field = body.field;
+  }
+
+  /** Имя поля без указателя: `/text` → `text`. */
+  get fieldName(): string | undefined {
+    return this.field?.replace(/^\//, "");
+  }
+}
+
+const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function csrfToken(): string {
+  // Django кладёт токен в обычную cookie — она не `HttpOnly` именно для того,
+  // чтобы страница могла вернуть его заголовком. Секретом является cookie
+  // сессии, и она скриптам недоступна.
+  const match = /(?:^|;\s*)csrftoken=([^;]+)/.exec(document.cookie);
+  return match?.[1] ?? "";
+}
+
+async function parseError(response: Response): Promise<ApiError> {
+  let body: ApiErrorBody = {
+    code: "E_INTERNAL",
+    message: `Ошибка ${String(response.status)}`,
+  };
+  try {
+    const parsed: unknown = await response.json();
+    if (parsed && typeof parsed === "object" && "error" in parsed) {
+      body = (parsed as { error: ApiErrorBody }).error;
+    }
+  } catch {
+    // Тело не разобралось — остаётся общее сообщение выше. Молчать нельзя,
+    // но и падать на разборе тела ошибки незачем: код ответа уже известен.
+  }
+  return new ApiError(response.status, body);
+}
+
+export async function request<T>(
+  path: string,
+  options: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const method = options.method ?? "GET";
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  if (UNSAFE.has(method)) headers["X-CSRFToken"] = csrfToken();
+
+  const response = await fetch(path, {
+    method,
+    headers,
+    credentials: "same-origin",
+    ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+  });
+
+  if (!response.ok) throw await parseError(response);
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+// ─────────────────────────── типы ответов ───────────────────────────
+
+export interface Me {
+  id: string;
+  email: string;
+  role: "admin" | "staff" | "client";
+  organization: string;
+}
+
+export interface RequestListItem {
+  aggregate_id: string;
+  number: number;
+  status: string;
+  assignee_id: string | null;
+  dialog_id: string | null;
+  fields: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DialogListItem {
+  aggregate_id: string;
+  client_id: string | null;
+  channel: string;
+  assigned_to_human: string | null;
+  handoff_reason: string | null;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Page<T> {
+  results: T[];
+  next: string | null;
+  previous: string | null;
+}
+
+export interface RequestCard extends RequestListItem {
+  profile_version_id: string | null;
+  locked_fields: string[];
+  version: number;
+  history: {
+    from: string | null;
+    to: string | null;
+    at: string | null;
+    version: number;
+  }[];
+}
+
+export interface DialogCard extends DialogListItem {
+  profile_version_id: string | null;
+  closed: boolean;
+  version: number;
+}
+
+export interface Message {
+  message_id: string | null;
+  version: number;
+  author: string;
+  text: string | null;
+  at: string | null;
+}
+
+// ─────────────────────────── действия ───────────────────────────
+
+export const api = {
+  me: () => request<Me>("/api/auth/me"),
+  login: (email: string, password: string) =>
+    request<{ user: Me }>("/api/auth/login", {
+      method: "POST",
+      body: { email, password },
+    }),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
+
+  requests: (status?: string) =>
+    request<Page<RequestListItem>>(
+      `/api/requests?limit=25${status ? `&status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  requestCard: (id: string) => request<RequestCard>(`/api/requests/${id}`),
+
+  dialogs: () => request<Page<DialogListItem>>("/api/dialogs?limit=25"),
+  dialogCard: (id: string) => request<DialogCard>(`/api/dialogs/${id}`),
+  dialogMessages: (id: string) =>
+    request<{ items: Message[]; next_after: number | null }>(
+      `/api/dialogs/${id}/messages?limit=200`,
+    ),
+  takeover: (id: string) =>
+    request<{ assigned_to_human: string; version: number }>(
+      `/api/dialogs/${id}/takeover`,
+      { method: "POST" },
+    ),
+  staffMessage: (id: string, text: string) =>
+    request<{ message_id: string; version: number }>(
+      `/api/dialogs/${id}/staff-messages`,
+      { method: "POST", body: { text } },
+    ),
+
+  openChat: (widgetKey: string) =>
+    request<{ dialog_id: string; version: number }>("/api/chat/session", {
+      method: "POST",
+      body: { widget_key: widgetKey },
+    }),
+  chatMessages: () =>
+    request<{ items: Message[]; version: number }>("/api/chat/messages"),
+  sendChatMessage: (text: string) =>
+    request<{ message_id: string; version: number }>("/api/chat/messages", {
+      method: "POST",
+      body: { text },
+    }),
+};

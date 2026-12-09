@@ -1,0 +1,253 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  ApiError,
+  api,
+  type DialogListItem,
+  type Me,
+  type Message,
+} from "../api";
+import { MessageList } from "../MessageList";
+import { useEventStream } from "../useEventStream";
+import { LoginForm } from "./LoginForm";
+
+// Рабочее место сотрудника: список диалогов и один открытый диалог.
+//
+// Права здесь — удобство, а не защита: кнопка «перехватить» спрятана, когда
+// диалог уже ведёт другой сотрудник, но запрос всё равно проверяется сервером.
+// Если спрятать кнопку и понадеяться на это, останется путь мимо интерфейса.
+
+export function Workplace() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [проверено, setПроверено] = useState(false);
+
+  useEffect(() => {
+    api
+      .me()
+      .then(setMe)
+      .catch(() => {
+        setMe(null);
+      })
+      .finally(() => {
+        setПроверено(true);
+      });
+  }, []);
+
+  if (!проверено) return <p className="empty">Загрузка…</p>;
+  if (me === null) return <LoginForm onDone={setMe} />;
+  return <Dialogs me={me} />;
+}
+
+function Dialogs({ me }: { me: Me }) {
+  const [список, setСписок] = useState<DialogListItem[]>([]);
+  const [открыт, setОткрыт] = useState<string | null>(null);
+  const [ошибка, setОшибка] = useState<string | null>(null);
+
+  const обновить = useCallback(() => {
+    api
+      .dialogs()
+      .then((страница) => {
+        setСписок(страница.results);
+      })
+      .catch((причина: unknown) => {
+        setОшибка(
+          причина instanceof ApiError ? причина.message : "Список недоступен",
+        );
+      });
+  }, []);
+
+  useEffect(обновить, [обновить]);
+
+  return (
+    <div className="workplace">
+      <header className="workplace__header">
+        <h1>Диалоги</h1>
+        <p className="workplace__who">
+          {me.email} · {me.role}
+        </p>
+      </header>
+
+      {ошибка !== null && (
+        <p role="alert" className="error">
+          {ошибка}
+        </p>
+      )}
+
+      <div className="workplace__body">
+        <nav aria-label="Список диалогов" className="list">
+          {список.length === 0 && <p className="empty">Диалогов пока нет.</p>}
+          <ul>
+            {список.map((диалог) => (
+              <li key={диалог.aggregate_id}>
+                <button
+                  type="button"
+                  className={
+                    открыт === диалог.aggregate_id
+                      ? "list__item list__item--active"
+                      : "list__item"
+                  }
+                  aria-current={открыт === диалог.aggregate_id}
+                  onClick={() => {
+                    setОткрыт(диалог.aggregate_id);
+                  }}
+                >
+                  <span className="list__title">
+                    Диалог {диалог.aggregate_id.slice(0, 8)}
+                  </span>
+                  <span className="list__meta">
+                    сообщений: {диалог.message_count}
+                    {диалог.assigned_to_human !== null && " · ведёт сотрудник"}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+
+        {открыт === null ? (
+          <p className="empty">Выберите диалог слева.</p>
+        ) : (
+          <DialogCard key={открыт} id={открыт} me={me} onChange={обновить} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface DialogCardProps {
+  id: string;
+  me: Me;
+  onChange: () => void;
+}
+
+function DialogCard({ id, me, onChange }: DialogCardProps) {
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [ведёт, setВедёт] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<ApiError | null>(null);
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const [карточка, переписка] = await Promise.all([
+          api.dialogCard(id),
+          api.dialogMessages(id),
+        ]);
+        setВедёт(карточка.assigned_to_human);
+        setMessages(переписка.items);
+      } catch (причина: unknown) {
+        setError(
+          причина instanceof ApiError
+            ? причина
+            : new ApiError(0, { code: "E_INTERNAL", message: "Диалог недоступен" }),
+        );
+      }
+    })();
+  }, [id]);
+
+  const принять = useCallback(
+    (событие: { name: string; data: unknown }) => {
+      if (событие.name === "message.created") {
+        const сообщение = событие.data as Message;
+        setMessages((было) =>
+          было.some((м) => м.version === сообщение.version)
+            ? было
+            : [...было, сообщение],
+        );
+        return;
+      }
+      if (событие.name === "dialog.taken" || событие.name === "dialog.released") {
+        void api.dialogCard(id).then((карточка) => {
+          setВедёт(карточка.assigned_to_human);
+          onChange();
+        });
+      }
+    },
+    [id, onChange],
+  );
+
+  useEventStream(`/api/dialogs/${id}/stream`, принять);
+
+  async function перехватить() {
+    try {
+      const ответ = await api.takeover(id);
+      setВедёт(ответ.assigned_to_human);
+      onChange();
+    } catch (причина: unknown) {
+      setError(
+        причина instanceof ApiError
+          ? причина
+          : new ApiError(0, { code: "E_INTERNAL", message: "Не удалось перехватить" }),
+      );
+    }
+  }
+
+  async function отправить(событие: React.FormEvent) {
+    событие.preventDefault();
+    const текст = draft.trim();
+    if (текст === "" || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      await api.staffMessage(id, текст);
+      setDraft("");
+    } catch (причина: unknown) {
+      // Текст остаётся в поле: ошибка сервера не должна стоить написанного.
+      setError(
+        причина instanceof ApiError
+          ? причина
+          : new ApiError(0, { code: "E_INTERNAL", message: "Сообщение не отправлено" }),
+      );
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const моё = ведёт === me.id;
+  const ошибкаПоля = error?.fieldName === "text" ? error : null;
+
+  return (
+    <section className="card" aria-label="Диалог">
+      <header className="card__header">
+        <h2>Диалог {id.slice(0, 8)}</h2>
+        {моё ? (
+          <p className="card__state">Диалог ведёте вы</p>
+        ) : (
+          <button type="button" className="button" onClick={() => void перехватить()}>
+            {ведёт === null ? "Перехватить диалог" : "Перехватить у коллеги"}
+          </button>
+        )}
+      </header>
+
+      <MessageList messages={messages} self="staff" empty="Сообщений пока нет." />
+
+      <form className="card__form" onSubmit={(e) => void отправить(e)}>
+        <label htmlFor="staff-text">Ответ клиенту</label>
+        <textarea
+          id="staff-text"
+          rows={3}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+          }}
+          aria-invalid={ошибкаПоля !== null}
+          aria-describedby={ошибкаПоля === null ? undefined : "staff-text-error"}
+        />
+        {ошибкаПоля !== null && (
+          <p className="error" id="staff-text-error" role="alert">
+            {ошибкаПоля.message}
+          </p>
+        )}
+        <button className="button" type="submit" disabled={sending}>
+          {sending ? "Отправляется…" : "Отправить"}
+        </button>
+      </form>
+
+      {error !== null && ошибкаПоля === null && (
+        <p role="alert" className="error">
+          {error.message}
+        </p>
+      )}
+    </section>
+  );
+}
