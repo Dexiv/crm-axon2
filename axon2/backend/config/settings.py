@@ -56,6 +56,26 @@ ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 AUTH_USER_MODEL = "organizations.User"
 
+# Движок шаблонов. Своих страниц у бэкенда нет — фронтенд отдельный, — но без этой
+# настройки список шаблонизаторов пуст, и любой запрос с `Accept: text/html` падал
+# с `TemplateDoesNotExist` в `500`, записывая трассировку в журнал. Отдать браузеру
+# внятный ответ дешевле, чем объяснять пятисотую на защите.
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [],
+        # Нужно отрисовщику браузерного интерфейса DRF: его шаблоны лежат
+        # в самом пакете rest_framework.
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+            ]
+        },
+    }
+]
+
 # ─────────────────────────── база данных ───────────────────────────
 
 DATABASES = {
@@ -129,6 +149,15 @@ ASSISTANT_MAX_CORRECTIONS = 2
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "EXCEPTION_HANDLER": "axon.api.errors.handler",
+    # JSON первым: он и есть ответ API, его формат задан К-10. Браузерный интерфейс
+    # DRF добавляется только на отладочном стенде — там он нужен, чтобы войти и
+    # походить по разделам руками, без него браузер даже не может отправить вход.
+    # В рабочей сборке его нет: это лишняя поверхность у службы, которая отдаёт
+    # данные отдельному фронтенду, а не страницы.
+    "DEFAULT_RENDERER_CLASSES": (
+        ["rest_framework.renderers.JSONRenderer"]
+        + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else [])
+    ),
     # Сессия, а не токен: рабочее место — это браузер, а cookie сессии
     # недоступна скриптам страницы (ТЗ 3.3.2).
     "DEFAULT_AUTHENTICATION_CLASSES": [

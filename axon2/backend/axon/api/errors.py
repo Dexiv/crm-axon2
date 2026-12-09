@@ -40,6 +40,9 @@ CODES: dict[type, tuple[str, int]] = {
     drf.NotAuthenticated: ("E_AUTH", 401),
     drf.AuthenticationFailed: ("E_AUTH", 401),
     drf.ValidationError: ("E_VALIDATION", 400),
+    # Метод не поддержан. Отдельной строкой, чтобы тело ответа было той же формы
+    # К-10, что и у остальных отказов: без неё ответ собирал общий обработчик DRF.
+    drf.MethodNotAllowed: ("E_VALIDATION", 405),
     drf.Throttled: ("E_LIMIT_EXCEEDED", 429),
     DjangoValidation: ("E_VALIDATION", 400),
     # Наследует DjangoValidation, но наружу обязан выглядеть как «не найдено»:

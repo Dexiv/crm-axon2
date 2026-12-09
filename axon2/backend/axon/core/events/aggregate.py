@@ -67,11 +67,23 @@ class Aggregate:
         """Начальное состояние до применения событий."""
 
     @classmethod
-    def load(cls, aggregate_id: uuid.UUID) -> Self:
+    def load_with_events(cls, aggregate_id: uuid.UUID) -> tuple[Self, list[EventLog]]:
+        """Агрегат и события, из которых он свёрнут, — одной выборкой.
+
+        Нужно карточке: состояние и история приходят из одного источника, поэтому
+        разойтись не могут. Отдельная выборка истории дала бы второй источник и
+        возможность показать статус из одного момента, а историю из другого.
+        """
+        records = load(cls.aggregate_type, aggregate_id, limit=10_000)
         instance = cls(aggregate_id)
-        for record in load(cls.aggregate_type, aggregate_id, limit=10_000):
+        for record in records:
             instance._dispatch(record.event_type, record.payload)
             instance.version = record.version
+        return instance, records
+
+    @classmethod
+    def load(cls, aggregate_id: uuid.UUID) -> Self:
+        instance, _ = cls.load_with_events(aggregate_id)
         return instance
 
     @classmethod

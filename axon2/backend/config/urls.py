@@ -1,5 +1,6 @@
 """Корневая схема адресов. Наполняется по мере появления разделов API."""
 
+from django.conf import settings
 from django.db import connection
 from django.http import JsonResponse
 from django.urls import include, path
@@ -46,3 +47,10 @@ urlpatterns = [
     path("healthz", healthz, name="healthz"),
     path("api/", include("axon.api.urls")),
 ]
+
+if settings.DEBUG:
+    # Страница входа браузерного интерфейса DRF — только для отладочного стенда.
+    # Боевой вход идёт через `POST /api/auth/login`, его и использует фронтенд;
+    # эта страница нужна, чтобы раздел можно было открыть и пройти руками в
+    # браузере, а не собирать запросы вручную. В рабочей сборке её нет.
+    urlpatterns += [path("api-auth/", include("rest_framework.urls"))]

@@ -1,0 +1,238 @@
+"""Карточки заявки и диалога, список сообщений (ТЗ 3.1.2, К-10, ADR-0021).
+
+Отличие от списков: там объект не называется, здесь он называется в адресе. Это
+меняет всё, потому что идентификатор в адресе — единственное, что в запросе может
+указать на чужие данные. Поэтому главное в этом модуле не состав полей, а порядок
+проверок.
+
+ПОРЯДОК ПРОВЕРОК, и почему он именно такой (К-10, ADR-0021):
+
+1. сессия — нет её, `401`;
+2. **объект** — не нашёлся в организации сессии, `404`;
+3. **роль** — не положено по роли, `403`;
+4. метод — не поддержан, `405`.
+
+Шаги 2 и 3 нельзя поменять местами. Если роль проверять раньше, клиент организации A,
+запросив объект организации B, получил бы `403` «не положено по роли» — и узнал бы, что
+объект существует. Для несуществующего объекта ответ был бы другим. Разница в ответах и
+есть утечка: по ней перебором выясняется, какие идентификаторы заняты.
+
+По той же причине `405` выдаётся только после шага 2. Сам по себе `405` ничего не
+раскрывает — он одинаков для чужого и выдуманного объекта. Но он стоял бы *раньше*
+поиска, и в тот день, когда у карточки появится запись, порядок проверок придётся
+восстанавливать заново, уже под работающим кодом. Дешевле заложить его сразу.
+
+Чужой объект и выдуманный обязаны давать не только одинаковый код, но и одинаковое
+тело ответа: формулировка «заявка не найдена» против «объект не найден» — та же утечка,
+только через текст.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, ClassVar
+
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from axon.api.views import IsStaff
+from axon.core.dialog.aggregate import Dialog
+from axon.core.events.aggregate import Aggregate
+from axon.core.events.models import EventLog, current_version, load
+from axon.core.request.aggregate import Request
+from axon.projections.models import RequestListItem
+
+# Сообщения среди событий диалога.
+MESSAGE_TYPES = ("message.received", "message.sent")
+
+MESSAGES_LIMIT_DEFAULT = 50
+MESSAGES_LIMIT_MAX = 200
+
+
+def _moment(value) -> str | None:
+    return value.isoformat() if value else None
+
+
+class AggregateCardView(APIView):
+    """Основа карточки агрегата. Держит порядок проверок в одном месте."""
+
+    # Роль здесь не проверяется: она проверяется шагом 3, после поиска объекта.
+    # Поставить сюда IsStaff значило бы отдать клиенту 403 на чужой объект.
+    permission_classes = [IsAuthenticated]
+
+    aggregate_class: ClassVar[type[Aggregate]]
+
+    def _check_order(self, found: bool) -> None:
+        """Шаги 2 и 3: сначала тенант, затем роль."""
+        if not found:
+            # Без подробностей: текст одинаков для чужого и несуществующего.
+            raise NotFound()
+        if not IsStaff().has_permission(self.request, self):
+            raise PermissionDenied(IsStaff.message)
+
+    def _load(self, aggregate_id: uuid.UUID) -> tuple[Any, list[EventLog]]:
+        """Агрегат и его события, если он есть в организации сессии."""
+        aggregate, events = self.aggregate_class.load_with_events(aggregate_id)
+        self._check_order(aggregate.exists)
+        return aggregate, events
+
+    def _require_found(self, aggregate_id: uuid.UUID) -> None:
+        """То же, но без свёртки: когда состояние агрегата не нужно.
+
+        Одна выборка номера последней версии вместо чтения всех событий.
+        """
+        found = current_version(self.aggregate_class.aggregate_type, aggregate_id) > 0
+        self._check_order(found)
+
+    def http_method_not_allowed(self, request, *args, **kwargs):
+        # Шаг 4 после шага 2: см. пояснение в описании модуля.
+        self._require_found(kwargs["aggregate_id"])
+        return super().http_method_not_allowed(request, *args, **kwargs)
+
+
+class RequestCardView(AggregateCardView):
+    """Карточка заявки вместе с историей переходов статуса (ТЗ 3.1.2).
+
+    История не хранится отдельной таблицей — это выборка событий заявки. Поэтому
+    рассогласование между статусом и его историей невозможно: источник один.
+    """
+
+    aggregate_class = Request
+
+    def get(self, request, aggregate_id: uuid.UUID):
+        заявка, события = self._load(aggregate_id)
+        return Response(
+            {
+                "aggregate_id": str(заявка.id),
+                "number": self._number(aggregate_id),
+                "status": заявка.status,
+                "dialog_id": заявка.dialog_id,
+                "profile_version_id": заявка.profile_version_id,
+                "assignee_id": заявка.assignee_id,
+                "fields": заявка.fields,
+                # Зафиксированные успешной операцией поля ассистент не меняет
+                # (ADR-0014). Фронтенду это нужно, чтобы показать их только для
+                # чтения, а не получать отказ после отправки формы.
+                "locked_fields": sorted(заявка.locked_fields),
+                "version": заявка.version,
+                "created_at": _moment(события[0].occurred_at),
+                "updated_at": _moment(события[-1].occurred_at),
+                "history": self._history(события),
+            }
+        )
+
+    @staticmethod
+    def _number(aggregate_id: uuid.UUID) -> int | None:
+        """Номер заявки берётся из проекции: его присваивает она, а не агрегат.
+
+        Выборка идёт через менеджер, то есть уже с фильтром по организации. Чужой
+        номер сюда попасть не может, даже если идентификатор агрегата совпал.
+        """
+        return (
+            RequestListItem.objects.filter(aggregate_id=aggregate_id)
+            .values_list("number", flat=True)
+            .first()
+        )
+
+    @staticmethod
+    def _history(события: list[EventLog]) -> list[dict[str, Any]]:
+        return [
+            {
+                "from": e.payload.get("from"),
+                "to": e.payload.get("to"),
+                "at": _moment(e.occurred_at),
+                "actor": e.actor,
+                "version": e.version,
+            }
+            for e in события
+            if e.event_type == "request.status_changed"
+        ]
+
+
+class DialogCardView(AggregateCardView):
+    """Карточка диалога: кто ведёт, в каком состоянии, сколько сообщений."""
+
+    aggregate_class = Dialog
+
+    def get(self, request, aggregate_id: uuid.UUID):
+        диалог, события = self._load(aggregate_id)
+        return Response(
+            {
+                "aggregate_id": str(диалог.id),
+                "client_id": диалог.client_id,
+                "profile_version_id": диалог.profile_version_id,
+                "channel": диалог.channel,
+                "assigned_to_human": диалог.assigned_to_human,
+                "handoff_reason": диалог.handoff_reason,
+                "closed": диалог.closed,
+                "message_count": диалог.message_count,
+                "version": диалог.version,
+                "created_at": _moment(события[0].occurred_at),
+                "updated_at": _moment(события[-1].occurred_at),
+            }
+        )
+
+
+class DialogMessagesView(AggregateCardView):
+    """Сообщения диалога по возрастанию версии.
+
+    Постранично по номеру версии, а не смещением: номер события в агрегате —
+    это и есть ключ, которым канал реального времени догоняет пропущенное
+    (ADR-0002, `Last-Event-ID`). Один ключ на оба способа чтения означает, что
+    переход с опроса на поток не меняет ни порядок, ни границы страниц.
+
+    На странице может оказаться меньше сообщений, чем `limit`: нумерация общая
+    на все события агрегата, а сообщения — их часть. Поэтому `next_after`
+    считается по последнему прочитанному событию, а не по последнему сообщению.
+    """
+
+    aggregate_class = Dialog
+
+    def get(self, request, aggregate_id: uuid.UUID):
+        after = self._positive("after", 0)
+        limit = self._positive("limit", MESSAGES_LIMIT_DEFAULT)
+        if limit > MESSAGES_LIMIT_MAX:
+            limit = MESSAGES_LIMIT_MAX
+
+        # Поиск объекта отдельной выборкой: при `after` больше нуля пустая
+        # страница — это законный конец диалога, а не его отсутствие, и отличить
+        # одно от другого иначе нельзя.
+        self._require_found(aggregate_id)
+
+        события = load(
+            Dialog.aggregate_type, aggregate_id, after_version=after, limit=limit
+        )
+        return Response(
+            {
+                "items": [self._message(e) for e in события if e.event_type in MESSAGE_TYPES],
+                "next_after": события[-1].version if len(события) == limit else None,
+            }
+        )
+
+    def _positive(self, name: str, default: int) -> int:
+        """Целое неотрицательное из строки запроса, иначе `400` с указанием поля."""
+        raw = self.request.query_params.get(name)
+        if raw is None or raw == "":
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = -1
+        if value < 0:
+            raise ValidationError({name: "Ожидается целое неотрицательное число"})
+        return value
+
+    @staticmethod
+    def _message(event: EventLog) -> dict[str, Any]:
+        payload = event.payload
+        return {
+            "message_id": payload.get("message_id"),
+            "version": event.version,
+            # У ответа автор записан в событии, у принятого сообщения его роль
+            # известна из того, кто действовал.
+            "author": payload.get("author") or (event.actor or {}).get("kind") or "client",
+            "text": payload.get("text"),
+            "at": _moment(event.occurred_at),
+        }
