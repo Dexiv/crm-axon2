@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# Окружение и секреты
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Данные и выгрузки
+media/
+staticfiles/
+*.sqlite3
+*.dump
+logs/
+
+# Временное
+*.tmp
+~$*
