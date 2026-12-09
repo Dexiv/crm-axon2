@@ -40,6 +40,7 @@
 и входит в системный контекст — см. `axon/organizations/models.py`.
 """
 
+from django.conf import settings
 from django.db import migrations
 
 # Данные тенанта: отказ по умолчанию.
@@ -96,18 +97,6 @@ def _disable_rls(cursor) -> None:
         cursor.execute(f"ALTER TABLE {table} DISABLE ROW LEVEL SECURITY")
 
 
-def _app_role_password() -> str:
-    """Пароль роли приложения.
-
-    Берётся из окружения. Значение по умолчанию годится только для учебного стенда и
-    совпадает с остальными значениями по умолчанию в `docker-compose.yml`; на боевом
-    сервере переменная обязательна, об этом сказано в `deploy/README`.
-    """
-    import os
-
-    return os.environ.get("AXON_DB_PASSWORD") or "axon_app"
-
-
 def _create_role(cursor, name: str) -> None:
     cursor.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", [name])
     if cursor.fetchone() is None:
@@ -127,7 +116,7 @@ def _create_role(cursor, name: str) -> None:
     # Знаки процента удвоены: иначе драйвер принимает `%I` за своё место подстановки.
     cursor.execute(
         "SELECT format('ALTER ROLE %%I PASSWORD %%L', %s, %s)",
-        [name, _app_role_password()],
+        [name, settings.AXON_APP_DB_PASSWORD],
     )
     cursor.execute(cursor.fetchone()[0])
 
@@ -171,7 +160,7 @@ def _revoke(cursor, name: str) -> None:
 
 
 def apply(apps, schema_editor):
-    name = schema_editor.connection.settings_dict.get("AXON_APP_ROLE") or "axon_app"
+    name = settings.AXON_APP_DB_ROLE
     with schema_editor.connection.cursor() as cursor:
         _create_role(cursor, name)
         _grant(cursor, name)
@@ -184,7 +173,7 @@ def undo(apps, schema_editor):
     Роль может быть указана в настройках работающего стенда, и её исчезновение
     выглядело бы как отказ базы. Удаление роли — отдельное решение администратора.
     """
-    name = schema_editor.connection.settings_dict.get("AXON_APP_ROLE") or "axon_app"
+    name = settings.AXON_APP_DB_ROLE
     with schema_editor.connection.cursor() as cursor:
         _disable_rls(cursor)
         _revoke(cursor, name)
