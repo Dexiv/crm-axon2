@@ -302,8 +302,6 @@ def replay(aggregate_type: str, *, chunk: int = 2000) -> Iterator[EventLog]:
     """
     if not in_system_scope():
         raise RuntimeError("replay() вызывается только внутри system_scope()")
-    queryset = (
-        EventLog.all_objects.filter(aggregate_type=aggregate_type)
-        .order_by("id")
-    )
+    # инвариант АИ-10: разрешено, перестроение проекций поверх всех организаций
+    queryset = EventLog.all_objects.filter(aggregate_type=aggregate_type).order_by("id")
     return queryset.iterator(chunk_size=chunk)
