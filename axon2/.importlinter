@@ -1,0 +1,164 @@
+# Конфигурация import-linter для AXON-2.
+#
+# Источник правил: ADR-0005 (матрица разрешённых зависимостей, инварианты АИ-1 и АИ-3)
+# с уточнением ADR-0022 (какие пакеты ядра свободны от фреймворка).
+# Матрица продублирована в README.md; при расхождении прав ADR, а правится этот файл.
+#
+# Запуск из каталога axon2 (там же лежит этот файл):
+#   PYTHONPATH=backend lint-imports            (Linux, macOS, Git Bash)
+#   $env:PYTHONPATH="backend"; lint-imports    (PowerShell)
+#
+# У нарушенного контракта в выводе сборки печатается его имя, поэтому имена написаны
+# по-русски и начинаются с номера инварианта или ADR. Любой разорванный контракт
+# даёт ненулевой код возврата и валит сборку. Уровня «предупреждение» нет.
+#
+# Исключений через ignore_imports здесь нет и быть не должно. Если появится
+# необходимость, это решение уровня ADR, а не правка конфигурации.
+
+[importlinter]
+root_package = axon
+# Нужно, чтобы контракты могли ссылаться на внешние пакеты (django и другие).
+include_external_packages = True
+
+
+# ---------------------------------------------------------------------------
+# 1. Общая матрица зависимостей (ADR-0005, раздел «Границы пакетов»)
+# ---------------------------------------------------------------------------
+
+[importlinter:contract:matrica-sloev]
+name = ADR-0005: слои зависимостей направлены только внутрь, к ядру
+type = layers
+# Сверху вниз: верхний слой может импортировать нижние, обратное запрещено.
+# Пакеты в одной строке через «|» не видят друг друга:
+#   api не видит adapters и providers (АИ-3);
+#   adapters и providers независимы друг от друга.
+layers =
+    axon.infra
+    axon.workers
+    axon.api | axon.adapters | axon.providers
+    axon.projections
+    axon.core
+
+
+# ---------------------------------------------------------------------------
+# 2. Инвариант АИ-1: ядро не знает предметных областей
+# ---------------------------------------------------------------------------
+
+[importlinter:contract:ai1-yadro-ne-vidit-adaptery]
+name = АИ-1: ядро (core) не импортирует adapters и providers
+type = forbidden
+source_modules =
+    axon.core
+forbidden_modules =
+    axon.adapters
+    axon.providers
+
+
+# ---------------------------------------------------------------------------
+# 3. Инвариант АИ-3: синхронный обработчик не вызывает модель
+# ---------------------------------------------------------------------------
+
+[importlinter:contract:ai3-api-ne-vidit-postavshchika]
+name = АИ-3: api не импортирует providers и adapters (в том числе косвенно)
+type = forbidden
+source_modules =
+    axon.api
+forbidden_modules =
+    axon.providers
+    axon.adapters
+
+
+# ---------------------------------------------------------------------------
+# 4. ADR-0022: пакеты ядра, свободные от фреймворка
+#
+# Проверяются только прямые импорты (allow_indirect_imports). Причина: матрица
+# разрешает core.verification импортировать core.events, а в core.events лежит
+# модель Django. Косвенная проверка сделала бы разрешённое матрицей запрещённым.
+# Это известный зазор, он описан в ci/README.md. Закрыть его можно, вынеся типы
+# событий из models.py в отдельный модуль без Django (решение уровня ADR).
+# ---------------------------------------------------------------------------
+
+[importlinter:contract:adr22-verification-bez-freymvorka]
+name = ADR-0022: core.verification не зависит от Django и других фреймворков
+type = forbidden
+allow_indirect_imports = True
+source_modules =
+    axon.core.verification
+forbidden_modules =
+    django
+    rest_framework
+    celery
+    redis
+    psycopg
+    requests
+
+[importlinter:contract:adr22-profile-bez-freymvorka]
+name = ADR-0022 и АИ-4: core.profile (интерпретатор сценария) не зависит от Django и других фреймворков
+type = forbidden
+allow_indirect_imports = True
+source_modules =
+    axon.core.profile
+forbidden_modules =
+    django
+    rest_framework
+    celery
+    redis
+    psycopg
+    requests
+
+[importlinter:contract:adr22-ports-bez-freymvorka]
+name = ADR-0022: core.ports (интерфейсы) не зависит от Django и других фреймворков
+type = forbidden
+allow_indirect_imports = True
+source_modules =
+    axon.core.ports
+forbidden_modules =
+    django
+    rest_framework
+    celery
+    redis
+    psycopg
+    requests
+
+
+# ---------------------------------------------------------------------------
+# 5. Строки матрицы, которые слои выразить не могут
+# ---------------------------------------------------------------------------
+
+[importlinter:contract:verification-tolko-ports-i-events]
+name = ADR-0005: core.verification импортирует только core.ports и core.events
+type = forbidden
+source_modules =
+    axon.core.verification
+forbidden_modules =
+    axon.adapters
+    axon.providers
+    axon.core.dialog
+    axon.core.request
+    axon.core.profile
+
+[importlinter:contract:adapters-providers-tolko-ports]
+name = ADR-0005: adapters и providers импортируют из ядра только core.ports
+type = forbidden
+source_modules =
+    axon.adapters
+    axon.providers
+forbidden_modules =
+    axon.core.events
+    axon.core.dialog
+    axon.core.request
+    axon.core.profile
+    axon.core.verification
+    axon.projections
+
+[importlinter:contract:projections-tolko-events]
+name = ADR-0005: projections импортирует из ядра только core.events
+type = forbidden
+source_modules =
+    axon.projections
+forbidden_modules =
+    axon.core.dialog
+    axon.core.request
+    axon.core.profile
+    axon.core.verification
+    axon.core.ports

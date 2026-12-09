@@ -1,29 +1,37 @@
 """Журнал событий (К-11, ADR-0005).
 
 Событийные сущности — диалог, сообщение, заявка, история статусов, ход ассистента —
-не изменяются напрямую. Каждое изменение состояния записывается событием, а состояние
-получается свёрткой событий.
+не изменяются напрямую: каждое изменение состояния записывается событием, а состояние
+получается свёрткой.
 
-Три требования исходного ТЗ закрываются этим механизмом, а не отдельным кодом:
+Три требования ТЗ закрываются механизмом, а не отдельным кодом: история переходов
+(п. 3.1.2) — это выборка событий заявки; повтор события не создаёт второго действия
+(п. 3.2.3) — отвергается уникальным индексом; восстановление состояния перед прогоном
+(п. 6.1) — переигрывание журнала.
 
-* история переходов между статусами (п. 3.1.2) — это выборка событий заявки;
-* повтор события не создаёт второго действия (п. 3.2.3) — отвергается уникальным
-  индексом по паре «агрегат, версия»;
-* восстановление состояния перед независимым прогоном (п. 6.1) — переигрывание журнала
-  до нужной позиции.
-
-Неизменяемость обеспечивается базой, а не соглашением: права на UPDATE и DELETE по таблице
-отозваны, плюс триггер. И то и другое создаётся миграцией, потому что правило, которое
-держится на внимательности разработчика, рано или поздно нарушается.
+Журнал тенантный. Это не формальность: без фильтра по организации чужой идентификатор
+агрегата, попавший в адрес канала реального времени, дал бы и чтение, и запись в чужой
+диалог. Поэтому организация входит в уникальный индекс и во все выборки.
 """
 
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
-from typing import Any, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Iterator, Sequence
 
 from django.db import IntegrityError, models, transaction
+
+from axon.core.tenancy import (
+    TenantModel,
+    TenantQuerySet,
+    in_system_scope,
+    require_current_organization_id,
+)
+
+VERSION_CONSTRAINT = "event_log_org_aggregate_version_uq"
 
 
 class AggregateType(models.TextChoices):
@@ -33,24 +41,58 @@ class AggregateType(models.TextChoices):
 
 
 class ConcurrencyError(RuntimeError):
-    """Событие с таким номером версии агрегата уже записано.
+    """Номер версии агрегата уже занят.
 
-    Возникает в двух случаях, и оба штатные:
+    Два штатных случая, и вызывающий обязан их различать:
 
-    * повтор одного и того же события — тогда работу надо прекратить, результат уже есть
-      (К-8, идемпотентность);
-    * параллельная запись в тот же агрегат — тогда надо перечитать состояние и повторить
-      решение. Для диалога такого случиться не должно: ходы одного диалога обрабатываются
-      строго последовательно (ADR-0001), и срабатывание здесь означает дефект в очереди.
+    * `is_replay` — записано ровно то же событие (тот же тип и та же причина). Значит
+      работа уже сделана, надо прекратить и вернуть прежний результат (К-8);
+    * иначе — номер занял другой ход, надо перечитать состояние и принять решение
+      заново. Для диалога этого случиться не должно: ходы обрабатываются строго
+      последовательно (ADR-0001), и срабатывание здесь означает дефект в очереди.
     """
 
-    def __init__(self, aggregate_type: str, aggregate_id: Any, version: int) -> None:
+    def __init__(self, aggregate_id: Any, version: int, *, is_replay: bool) -> None:
         super().__init__(
-            f"Событие {aggregate_type}:{aggregate_id} версии {version} уже существует"
+            f"Событие {aggregate_id} версии {version} уже существует"
+            + (" (повтор того же события)" if is_replay else "")
         )
-        self.aggregate_type = aggregate_type
         self.aggregate_id = aggregate_id
         self.version = version
+        self.is_replay = is_replay
+
+
+class VersionGap(RuntimeError):
+    """Ожидаемая версия не совпала с фактической.
+
+    Запись с пропуском номеров запрещена: номер события диалога служит
+    идентификатором в канале реального времени (К-4.1), и дыры в нумерации сломали
+    бы догон пропущенных сообщений по `Last-Event-ID`.
+    """
+
+
+def _check_payload(value: Any, where: str) -> None:
+    """Запретить типы, которые нельзя записать в журнал без потерь.
+
+    `Decimal` и `datetime` после обхода через JSON вернутся как `float` и строка.
+    Для денег это прямое нарушение АИ-8. Поэтому правило для событий: деньги —
+    целым числом минимальных единиц плюс код валюты, время — строкой ISO-8601 со
+    смещением (АИ-9).
+    """
+    if isinstance(value, (Decimal, datetime, date)):
+        raise TypeError(
+            f"{where}: тип {type(value).__name__} в событии запрещён. "
+            f"Деньги — целым числом минимальных единиц и кодом валюты (АИ-8), "
+            f"время — строкой ISO-8601 со смещением (АИ-9)."
+        )
+    if isinstance(value, float):
+        raise TypeError(f"{where}: число с плавающей точкой в событии запрещено (АИ-8)")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _check_payload(item, f"{where}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _check_payload(item, f"{where}[{index}]")
 
 
 @dataclass(frozen=True)
@@ -58,61 +100,106 @@ class NewEvent:
     """Событие, подготовленное к записи. Номер версии присваивает журнал."""
 
     event_type: str
-    payload: dict[str, Any]
-    actor: dict[str, Any]
+    payload: dict[str, Any] = field(default_factory=dict)
+    actor: dict[str, Any] = field(default_factory=dict)
     causation_id: uuid.UUID | None = None
 
+    def __post_init__(self) -> None:
+        _check_payload(self.payload, "payload")
+        _check_payload(self.actor, "actor")
 
-class EventLog(models.Model):
-    """Журнал событий. Только добавление."""
+
+class EventLogQuerySet(TenantQuerySet):
+    def update(self, **kwargs):
+        raise NotImplementedError("Журнал событий только дописывается (К-11 п. 1)")
+
+    def delete(self):
+        raise NotImplementedError("Журнал событий только дописывается (К-11 п. 1)")
+
+
+class EventLogManager(models.Manager.from_queryset(EventLogQuerySet)):
+    def get_queryset(self) -> EventLogQuerySet:
+        return super().get_queryset().for_current_tenant()
+
+
+class EventLog(TenantModel):
+    """Журнал событий. Только добавление.
+
+    Неизменяемость держится на трёх уровнях: права базы и триггер (миграция), запрет в
+    наборе записей и запрет в `save`/`delete`. Последние два нужны, чтобы нарушение
+    ловилось в тестах, а не в продуктиве.
+    """
 
     id = models.BigAutoField(primary_key=True)
-    organization = models.ForeignKey(
-        "organizations.Organization", on_delete=models.PROTECT, related_name="+"
-    )
     aggregate_type = models.CharField(max_length=32, choices=AggregateType.choices)
     aggregate_id = models.UUIDField()
-
-    # Номер события в рамках агрегата, начиная с 1.
-    # Для диалога это же число служит идентификатором события в канале реального
-    # времени (К-4.1): клиент присылает Last-Event-ID, сервер отдаёт всё, что больше.
-    # Поэтому номер обязан выдаваться в той же транзакции, что и запись, иначе
-    # возможны дыры и перестановки.
     version = models.PositiveIntegerField()
-
     event_type = models.CharField(max_length=64)
     payload = models.JSONField(default=dict)
     occurred_at = models.DateTimeField(auto_now_add=True)
-
-    # Кто вызвал событие: клиент, сотрудник, ассистент, система.
     actor = models.JSONField(default=dict)
-
-    # Ход или запрос, вызвавший событие. Нужен для разбора инцидентов и для
-    # связи записей проверки с ходом.
     causation_id = models.UUIDField(null=True, blank=True)
 
-    class Meta:
+    objects = EventLogManager()
+    all_objects = models.Manager.from_queryset(EventLogQuerySet)()
+
+    class Meta(TenantModel.Meta):
+        abstract = False
         db_table = "event_log"
         constraints = [
+            # Организация входит в индекс: иначе запись с чужим идентификатором
+            # агрегата конфликтовала бы с чужой нумерацией и выдавала существование
+            # чужого агрегата по коду ответа.
             models.UniqueConstraint(
-                fields=["aggregate_id", "version"], name="event_log_aggregate_version_uq"
+                fields=["organization", "aggregate_id", "version"],
+                name=VERSION_CONSTRAINT,
             ),
             models.CheckConstraint(
                 condition=models.Q(version__gte=1), name="event_log_version_positive"
             ),
+            models.CheckConstraint(
+                condition=models.Q(aggregate_type__in=AggregateType.values),
+                name="event_log_aggregate_type_valid",
+            ),
         ]
+        # Индекс выше полностью покрывает выборку событий агрегата и хвоста
+        # `version > N` для канала реального времени. Других индексов на горячей
+        # таблице дописывания не заводим до появления экрана, который их потребует.
         indexes = [
-            models.Index(fields=["organization", "aggregate_type", "occurred_at"]),
-            models.Index(fields=["causation_id"]),
+            models.Index(
+                fields=["causation_id"],
+                name="event_log_causation_ix",
+                condition=models.Q(causation_id__isnull=False),
+            )
         ]
-        ordering = ["aggregate_id", "version"]
 
     def __str__(self) -> str:
         return f"{self.aggregate_type}:{self.aggregate_id}#{self.version} {self.event_type}"
 
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            raise NotImplementedError("Запись журнала не изменяется (К-11 п. 1)")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise NotImplementedError("Запись журнала не удаляется (К-11 п. 1)")
+
+
+def _is_version_conflict(exc: IntegrityError) -> bool:
+    """Отличить конфликт версий от любой другой ошибки целостности.
+
+    Без этой проверки нарушение внешнего ключа или условия `version >= 1` выглядело бы
+    как «событие уже записано», и вызывающий молча потерял бы работу.
+    """
+    diag = getattr(getattr(exc, "__cause__", None), "diag", None)
+    name = getattr(diag, "constraint_name", None)
+    if name:
+        return name == VERSION_CONSTRAINT
+    return VERSION_CONSTRAINT in str(exc)
+
 
 def current_version(aggregate_id: uuid.UUID) -> int:
-    """Номер последнего события агрегата. Ноль, если агрегата ещё нет."""
+    """Номер последнего события агрегата в текущей организации. Ноль, если его нет."""
     last = (
         EventLog.objects.filter(aggregate_id=aggregate_id)
         .order_by("-version")
@@ -125,23 +212,38 @@ def current_version(aggregate_id: uuid.UUID) -> int:
 @transaction.atomic
 def append(
     *,
-    organization_id: Any,
     aggregate_type: str,
     aggregate_id: uuid.UUID,
     expected_version: int,
     events: Sequence[NewEvent],
 ) -> list[EventLog]:
-    """Дописать события в журнал с оптимистической блокировкой.
+    """Дописать события с оптимистической блокировкой.
 
-    `expected_version` — номер, который записывающий считает текущим. Если за это время
-    агрегат изменился, уникальный индекс отвергнет запись, и мы поднимем ConcurrencyError.
-    Проверка делается базой, а не предварительным чтением: между чтением и записью
-    всегда есть окно, а уникальный индекс окна не оставляет.
+    Организация берётся из контекста, а не из аргументов (АИ-10): иначе вызывающий мог
+    бы записать событие в чужую организацию, передав её идентификатор параметром.
 
-    Возвращает записанные события в порядке их номеров.
+    `expected_version` — номер, который записывающий считает текущим. Расхождение с
+    фактическим даёт `VersionGap`; занятый номер — `ConcurrencyError`. Проверку
+    занятости делает база уникальным индексом, а не предварительное чтение: между
+    чтением и записью всегда есть окно, у индекса окна нет.
     """
+    if expected_version < 0:
+        raise ValueError("expected_version не может быть отрицательным")
     if not events:
         return []
+
+    organization_id = (
+        None if in_system_scope() else require_current_organization_id()
+    )
+
+    # Дыры в нумерации запрещены (К-11 п. 3): номер служит идентификатором события
+    # в канале реального времени. Проверка дешёвая, индекс уже есть.
+    actual = current_version(aggregate_id)
+    if actual != expected_version:
+        raise VersionGap(
+            f"Агрегат {aggregate_id}: ожидалась версия {expected_version}, "
+            f"фактическая {actual}"
+        )
 
     rows = [
         EventLog(
@@ -160,19 +262,48 @@ def append(
     try:
         EventLog.objects.bulk_create(rows)
     except IntegrityError as exc:
-        raise ConcurrencyError(aggregate_type, aggregate_id, expected_version + 1) from exc
+        if not _is_version_conflict(exc):
+            raise
+        first = events[0]
+        existing = EventLog.objects.filter(
+            aggregate_id=aggregate_id, version=expected_version + 1
+        ).first()
+        is_replay = bool(
+            existing
+            and existing.event_type == first.event_type
+            and existing.causation_id == first.causation_id
+        )
+        raise ConcurrencyError(
+            aggregate_id, expected_version + 1, is_replay=is_replay
+        ) from exc
 
     return rows
 
 
-def load(aggregate_id: uuid.UUID, *, after_version: int = 0) -> Iterable[EventLog]:
-    """События агрегата по возрастанию версии.
+def load(
+    aggregate_id: uuid.UUID, *, after_version: int = 0, limit: int = 1000
+) -> list[EventLog]:
+    """События агрегата по возрастанию версии, не более `limit` штук.
 
-    `after_version` позволяет догрузить хвост поверх снимка состояния, а для канала
-    реального времени — отдать всё, что клиент пропустил во время обрыва связи (К-4.1).
+    Возвращает список, а не генератор: ленивый курсор, оставленный недочитанным в
+    потоке канала реального времени, повис бы на стороне базы, а в асинхронном
+    обработчике синхронный обход вообще невозможен.
     """
-    return (
+    return list(
         EventLog.objects.filter(aggregate_id=aggregate_id, version__gt=after_version)
-        .order_by("version")
-        .iterator()
+        .order_by("version")[:limit]
     )
+
+
+def replay(aggregate_type: str, *, chunk: int = 2000) -> Iterator[EventLog]:
+    """Полный обход журнала для перестроения проекций (К-11 п. 4).
+
+    Вызывается только из `system_scope`: перестроение идёт поверх всех организаций.
+    """
+    if not in_system_scope():
+        raise RuntimeError("replay() вызывается только внутри system_scope()")
+    queryset = (
+        EventLog.all_objects.filter(aggregate_type=aggregate_type)
+        .order_by("id")
+    )
+    return queryset.iterator(chunk_size=chunk)
