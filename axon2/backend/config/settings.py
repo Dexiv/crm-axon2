@@ -110,7 +110,16 @@ ASSISTANT_MAX_CORRECTIONS = 2
 REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "EXCEPTION_HANDLER": "axon.api.errors.handler",
-    "UNAUTHENTICATED_USER": None,
+    # Сессия, а не токен: рабочее место — это браузер, а cookie сессии
+    # недоступна скриптам страницы (ТЗ 3.3.2).
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework.authentication.SessionAuthentication",
+    ],
+    # Закрыто по умолчанию: новый обработчик без явного разрешения недоступен,
+    # а не открыт всем.
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+    ],
 }
 
 SPECTACULAR_SETTINGS = {

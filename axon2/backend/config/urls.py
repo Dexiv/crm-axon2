@@ -2,7 +2,7 @@
 
 from django.db import connection
 from django.http import JsonResponse
-from django.urls import path
+from django.urls import include, path
 
 
 def healthz(request):
@@ -22,4 +22,7 @@ def healthz(request):
     return JsonResponse({"status": "ok", "database": database})
 
 
-urlpatterns = [path("healthz", healthz, name="healthz")]
+urlpatterns = [
+    path("healthz", healthz, name="healthz"),
+    path("api/", include("axon.api.urls")),
+]

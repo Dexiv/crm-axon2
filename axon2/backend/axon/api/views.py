@@ -1,0 +1,165 @@
+"""Списки заявок и диалогов (ТЗ 3.1.2).
+
+Изоляция тенантов здесь не реализуется заново: выборка идёт через менеджер,
+который уже отфильтрован организацией из сессии (АИ-10). Поэтому в коде
+представления нет ни одного условия по организации — и добавить его нельзя
+забыть.
+
+Порядок проверок по К-10 соблюдается сам: список строится из уже отфильтрованного
+набора, поэтому чужих строк в нём не бывает ни при каких правах.
+"""
+
+from __future__ import annotations
+
+from django.contrib.auth import authenticate, login, logout
+from rest_framework import serializers
+from rest_framework.generics import ListAPIView
+from rest_framework.permissions import BasePermission
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from axon.api.errors import build
+from axon.api.pagination import DialogCursorPagination, ListCursorPagination
+from axon.projections.models import DialogListItem, RequestListItem
+
+
+class IsStaff(BasePermission):
+    """Рабочее место доступно администратору и сотруднику, но не клиенту."""
+
+    message = "Раздел доступен администратору и сотруднику"
+
+    def has_permission(self, request, view) -> bool:
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and getattr(user, "role", None) in {"admin", "staff"}
+        )
+
+
+# ─────────────────────────── заявки ───────────────────────────
+
+
+class RequestListSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = RequestListItem
+        fields = (
+            "aggregate_id",
+            "number",
+            "status",
+            "assignee_id",
+            "dialog_id",
+            "fields",
+            "created_at",
+            "updated_at",
+        )
+
+
+class RequestListView(ListAPIView):
+    serializer_class = RequestListSerializer
+    pagination_class = ListCursorPagination
+    permission_classes = [IsStaff]
+
+    def get_queryset(self):
+        # Выборка строится в методе, а не атрибутом класса: атрибут вычислился
+        # бы при импорте модуля, когда контекста организации ещё нет, и упал бы
+        # с TenantContextMissing.
+        queryset = RequestListItem.objects.all()
+
+        status = self.request.query_params.get("status")
+        if status:
+            queryset = queryset.filter(status=status)
+
+        if self.request.query_params.get("mine") == "1":
+            queryset = queryset.filter(assignee_id=self.request.user.id)
+
+        return queryset
+
+
+# ─────────────────────────── диалоги ───────────────────────────
+
+
+class DialogListSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = DialogListItem
+        fields = (
+            "aggregate_id",
+            "client_id",
+            "channel",
+            "assigned_to_human",
+            "handoff_reason",
+            "closed",
+            "message_count",
+            "last_message_at",
+            "last_message_preview",
+        )
+
+
+class DialogListView(ListAPIView):
+    serializer_class = DialogListSerializer
+    pagination_class = DialogCursorPagination
+    permission_classes = [IsStaff]
+
+    def get_queryset(self):
+        queryset = DialogListItem.objects.exclude(last_message_at=None)
+
+        if self.request.query_params.get("free") == "1":
+            # Очередь без сотрудника — то, что разбирают в первую очередь.
+            queryset = queryset.filter(assigned_to_human=None, closed=False)
+
+        return queryset
+
+
+# ─────────────────────────── вход ───────────────────────────
+
+
+class LoginView(APIView):
+    """Вход сотрудника.
+
+    Организация берётся из учётной записи, а не из запроса (АИ-10): в теле
+    передаются только почта и пароль.
+    """
+
+    authentication_classes: list = []
+    permission_classes: list = []
+
+    def post(self, request):
+        user = authenticate(
+            request,
+            username=request.data.get("email"),
+            password=request.data.get("password"),
+        )
+        if user is None or not user.is_active:
+            return Response(
+                build("E_AUTH", "Неверная почта или пароль"), status=401
+            )
+        login(request, user)
+        return Response(
+            {
+                "user": {
+                    "id": str(user.id),
+                    "email": user.email,
+                    "role": user.role,
+                    "organization": str(user.organization_id),
+                }
+            }
+        )
+
+
+class LogoutView(APIView):
+    def post(self, request):
+        logout(request)
+        return Response(status=204)
+
+
+class WhoAmIView(APIView):
+    def get(self, request):
+        user = request.user
+        return Response(
+            {
+                "id": str(user.id),
+                "email": user.email,
+                "role": user.role,
+                "organization": str(user.organization_id),
+            }
+        )

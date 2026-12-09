@@ -36,7 +36,7 @@ from axon.core.tenancy import (
     organization_scope,
     system_scope,
 )
-from axon.organizations.models import Organization
+from axon.organizations.models import Organization, User
 from axon.projections.models import DialogListItem, RequestListItem
 from axon.projections.projector import rebuild
 
@@ -321,6 +321,18 @@ class Command(BaseCommand):
         self.stdout.write(
             f"     пересобрано из {result['событий']} событий журнала"
         )
+
+        self._section("12. Учётная запись для входа в API")
+        email = f"staff-{suffix}@example.com"
+        password = "axon12345"
+        user = User.objects.create_user(
+            email=email, password=password, organization=alpha, role=User.Role.STAFF
+        )
+        self._check(user.check_password(password), f"создан сотрудник {email}")
+        self.stdout.write("")
+        self.stdout.write(f"     почта:  {email}")
+        self.stdout.write(f"     пароль: {password}")
+        self.stdout.write("     вход: POST /api/auth/login, списки: GET /api/requests")
 
         self.stdout.write("")
         if self.failures:

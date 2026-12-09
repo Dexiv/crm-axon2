@@ -3,6 +3,8 @@ django>=5.2,<5.3
 djangorestframework>=3.16
 psycopg[binary]>=3.2
 django-environ>=0.12
+# Хеширование паролей Argon2id (ТЗ 3.3.2, предложение R8)
+argon2-cffi>=23.1
 
 # Очередь и брокер (ADR-0001)
 celery>=5.4
