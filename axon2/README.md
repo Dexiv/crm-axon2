@@ -137,6 +137,21 @@ $s = Invoke-RestMethod -Uri http://127.0.0.1:8000/api/auth/login -Method Post `
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/requests?limit=5" -WebSession $sess
 ```
 
+### Нагрузка и замер
+
+```
+docker compose run --rm -e DJANGO_DEBUG=0 backend python manage.py generate_data --slug load
+docker compose run --rm -e DJANGO_DEBUG=0 backend python manage.py rebuild_projections
+docker compose run --rm -e DJANGO_DEBUG=0 backend python manage.py measure_api --slug load
+```
+
+Объёмы по умолчанию — из ТЗ 6.3.1: 10 000 клиентов, 20 000 заявок, 100 000 сообщений.
+Генератор детерминирован по `--seed`, как требует ТЗ 6.1.
+
+**`DJANGO_DEBUG=0` обязателен.** При включённой отладке Django копит каждый
+выполненный запрос в памяти: на 146 000 событий контейнер убивает нехватка памяти,
+а замер времени искажается.
+
 ### Порты
 
 | Сервис         | Адрес                                                                             |

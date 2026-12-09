@@ -197,8 +197,17 @@ _HANDLERS = {
 def rebuild() -> dict[str, int]:
     """Пересобрать проекции с нуля (ADR-0005).
 
+    Один проход по журналу со свёрткой в памяти, затем массовая вставка.
+    Построчное обновление, как в живом пути, здесь не годится: на целевых
+    объёмах ТЗ 6.3.1 это около 146 000 обращений к базе, и пересборка не
+    укладывается в разумное время.
+
+    Живой путь и пересборка — две реализации одной свёртки, и это осознанный
+    размен скорости на дублирование. Страховка от расхождения встроена:
+    раздел 11 команды `smoke` сверяет живое состояние с пересобранным и падает
+    при любом отличии.
+
     Вызывается только из `system_scope`: обход идёт поверх всех организаций.
-    Возвращает счётчики для отчёта.
     """
     if not in_system_scope():
         raise RuntimeError("rebuild() вызывается только внутри system_scope()")
@@ -206,20 +215,116 @@ def rebuild() -> dict[str, int]:
     RequestListItem.objects.all().delete()
     DialogListItem.objects.all().delete()
 
+    requests: dict[tuple, dict] = {}
+    dialogs: dict[tuple, dict] = {}
+    numbers: dict[str, int] = {}
     processed = 0
     last_id = 0
-    for record in EventLog.objects.order_by("id").iterator(chunk_size=2000):
-        handler = _HANDLERS.get(record.event_type)
-        if handler is not None:
-            handler(record)
+
+    for record in EventLog.objects.order_by("id").iterator(chunk_size=5000):
         processed += 1
         last_id = record.id
+        key = (record.organization_id, record.aggregate_id)
+        payload = record.payload
+        kind = record.event_type
+
+        if kind == "request.created":
+            organization = str(record.organization_id)
+            numbers[organization] = numbers.get(organization, 0) + 1
+            requests[key] = {
+                "organization_id": record.organization_id,
+                "aggregate_id": record.aggregate_id,
+                "dialog_id": payload.get("dialog_id"),
+                "profile_version_id": payload.get("profile_version_id"),
+                "status": "new",
+                "assignee_id": None,
+                "fields": payload.get("fields") or {},
+                "number": numbers[organization],
+                "created_at": record.occurred_at,
+                "updated_at": record.occurred_at,
+                "source_version": record.version,
+            }
+        elif kind in _REQUEST_UPDATES:
+            item = requests.get(key)
+            if item is not None:
+                _REQUEST_UPDATES[kind](item, payload)
+                item["updated_at"] = record.occurred_at
+                item["source_version"] = record.version
+
+        elif kind == "dialog.opened":
+            dialogs[key] = {
+                "organization_id": record.organization_id,
+                "aggregate_id": record.aggregate_id,
+                "client_id": payload.get("client_id"),
+                "profile_version_id": payload.get("profile_version_id"),
+                "channel": payload.get("channel") or "",
+                "assigned_to_human": None,
+                "handoff_reason": "",
+                "closed": False,
+                "message_count": 0,
+                "last_message_at": None,
+                "last_message_preview": "",
+                "created_at": record.occurred_at,
+                "updated_at": record.occurred_at,
+                "source_version": record.version,
+            }
+        elif kind in _DIALOG_UPDATES:
+            item = dialogs.get(key)
+            if item is not None:
+                _DIALOG_UPDATES[kind](item, payload, record)
+                item["updated_at"] = record.occurred_at
+                item["source_version"] = record.version
+
+    RequestListItem.objects.bulk_create(
+        [RequestListItem(**values) for values in requests.values()], batch_size=1000
+    )
+    DialogListItem.objects.bulk_create(
+        [DialogListItem(**values) for values in dialogs.values()], batch_size=1000
+    )
 
     ProjectionState.objects.update_or_create(
         name="lists", defaults={"last_event_id": last_id}
     )
     return {
         "событий": processed,
-        "заявок": RequestListItem.objects.count(),
-        "диалогов": DialogListItem.objects.count(),
+        "заявок": len(requests),
+        "диалогов": len(dialogs),
     }
+
+
+def _fold_fields(item: dict, payload: dict) -> None:
+    for code, change in payload["changes"].items():
+        item["fields"][code] = change["to"]
+
+
+_REQUEST_UPDATES = {
+    "request.fields_updated": _fold_fields,
+    "request.status_changed": lambda item, payload: item.update(
+        status=payload["to"]
+    ),
+    "request.assigned": lambda item, payload: item.update(
+        assignee_id=payload["user_id"]
+    ),
+}
+
+
+def _fold_message(item: dict, payload: dict, record) -> None:
+    item["message_count"] += 1
+    item["last_message_at"] = record.occurred_at
+    item["last_message_preview"] = (payload.get("text") or "")[:PREVIEW_LIMIT]
+
+
+_DIALOG_UPDATES = {
+    "message.received": _fold_message,
+    "message.sent": _fold_message,
+    "dialog.taken": lambda item, payload, record: item.update(
+        assigned_to_human=payload["user_id"], handoff_reason=""
+    ),
+    "dialog.released": lambda item, payload, record: item.update(
+        assigned_to_human=None
+    ),
+    "dialog.handoff": lambda item, payload, record: item.update(
+        handoff_reason=payload["reason_code"]
+    ),
+    "dialog.closed": lambda item, payload, record: item.update(closed=True),
+}
