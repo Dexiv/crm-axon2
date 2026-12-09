@@ -20,6 +20,7 @@ import uuid
 from typing import Any
 
 from axon.core.events.aggregate import Aggregate, AggregateNotFound, DomainError
+from axon.core.references import ensure_belongs
 
 
 class Status:
@@ -69,6 +70,13 @@ class Request(Aggregate):
     ) -> None:
         if self.exists:
             raise DomainError("Заявка уже создана")
+        # Диалог обязан существовать в этой организации: заявка возникает из
+        # диалога, а не наоборот (ISO-06). Без проверки в заявку организации A
+        # записывался идентификатор диалога организации B.
+        ensure_belongs("dialog", dialog_id, field="/dialog_id")
+        # Версия профиля не проверяется: модели `ProfileVersion` ещё нет, и этот
+        # идентификатор ни в одной организации ни на что не указывает. Проверка
+        # добавляется вместе с моделью — журнал расхождений, Р-24.
         self._emit(
             "request.created",
             {
@@ -170,6 +178,9 @@ class Request(Aggregate):
         self._require_active()
         if self.assignee_id == str(user_id):
             return
+        # Ответственным может стать только сотрудник этой организации (RBAC-09).
+        # Проверка после отсечения повтора: у уже назначенного она пройдена.
+        ensure_belongs("user", user_id, field="/user_id")
         self._emit(
             "request.assigned",
             {"user_id": str(user_id)},

@@ -31,6 +31,7 @@ from axon.core.events.models import (
 from axon.core.events.aggregate import DomainError
 from axon.core.dialog.aggregate import Dialog
 from axon.core.request.aggregate import Request, Status
+from axon.core.references import UnknownReference
 from axon.core.tenancy import (
     TenantContextMissing,
     organization_scope,
@@ -42,6 +43,12 @@ from axon.projections.projector import rebuild
 
 OK = "  ✔"
 FAIL = "  ✘"
+
+# Постоянные почта и пароль: иначе после каждого прогона пришлось бы заново
+# выписывать их из вывода. Учётная запись переезжает в свежую организацию, чтобы
+# в списках были данные этого прогона.
+STAFF_EMAIL = "staff@axon.local"
+STAFF_PASSWORD = "axon12345"
 
 
 class Command(BaseCommand):
@@ -62,6 +69,17 @@ class Command(BaseCommand):
                 slug=f"beta-{suffix}",
                 widget_key=uuid.uuid4().hex,
             )
+
+            # Сотрудники создаются сразу, а не в конце: перехват диалога проверяет,
+            # что сотрудник принадлежит этой организации (ISO-06), поэтому
+            # случайный идентификатор вместо настоящей учётной записи больше не
+            # годится — и это правильно, раньше демонстрация показывала перехват
+            # несуществующим человеком.
+            user_alpha = self._staff_account(STAFF_EMAIL, STAFF_PASSWORD, alpha)
+            user_beta = self._staff_account(f"staff.beta.{suffix}@axon.local", None, beta)
+
+        staff = str(user_alpha.id)
+        staff_beta = str(user_beta.id)
 
         self.stdout.write(f"\nСозданы две организации: {alpha.name} и {beta.name}\n")
 
@@ -165,7 +183,6 @@ class Command(BaseCommand):
 
         profile_version = uuid.uuid4()
         client = uuid.uuid4()
-        staff = uuid.uuid4()
 
         self._section("7. Агрегат диалога: переписка восстанавливается из журнала")
         with organization_scope(alpha.id):
@@ -187,6 +204,13 @@ class Command(BaseCommand):
 
         self._section("8. После перехвата сотрудником ассистент молчит (К-5 п. 3)")
         with organization_scope(alpha.id):
+            dialog = Dialog.load(dialog.id)
+            try:
+                dialog.take_over(user_id=staff_beta)
+                self._check(False, "диалог перехватил сотрудник чужой организации — это дефект")
+            except UnknownReference as exc:
+                self._check(True, f"перехват чужим сотрудником отклонён: {exc}")
+
             dialog = Dialog.load(dialog.id)
             dialog.take_over(user_id=staff)
             dialog.commit()
@@ -323,24 +347,11 @@ class Command(BaseCommand):
         )
 
         self._section("12. Учётная запись для входа в API")
-        # Постоянные почта и пароль: иначе после каждого прогона пришлось бы
-        # заново выписывать их из вывода. Учётная запись переезжает в свежую
-        # организацию, чтобы в списках были данные этого прогона.
-        email = "staff@axon.local"
-        password = "axon12345"
-        user = User.objects.filter(email=email).first()
-        if user is None:
-            user = User.objects.create_user(
-                email=email,
-                password=password,
-                organization=alpha,
-                role=User.Role.STAFF,
-            )
-        else:
-            user.organization = alpha
-            user.set_password(password)
-            user.save()
-        self._check(user.check_password(password), f"сотрудник {email} готов")
+        email, password = STAFF_EMAIL, STAFF_PASSWORD
+        self._check(
+            user_alpha.check_password(password),
+            f"сотрудник {email} готов (он же вёл диалог в разделе 8)",
+        )
         self.stdout.write("")
         self.stdout.write(f"     почта:  {email}")
         self.stdout.write(f"     пароль: {password}")
@@ -360,6 +371,28 @@ class Command(BaseCommand):
             self.stdout.write(self.style.ERROR(f"Провалено проверок: {self.failures}"))
             raise SystemExit(1)
         self.stdout.write(self.style.SUCCESS("Все проверки пройдены"))
+
+    @staticmethod
+    def _staff_account(email: str, password: str | None, organization) -> User:
+        """Сотрудник организации. Существующая запись переезжает, а не создаётся заново.
+
+        Почта уникальна глобально (`USERNAME_FIELD`), поэтому повторный прогон не
+        может создать второго такого пользователя — он переносит имеющегося в
+        свежую организацию, чтобы в списках были данные этого прогона.
+        """
+        user = User.objects.filter(email=email).first()
+        if user is None:
+            return User.objects.create_user(
+                email=email,
+                password=password,
+                organization=organization,
+                role=User.Role.STAFF,
+            )
+        user.organization = organization
+        if password is not None:
+            user.set_password(password)
+        user.save()
+        return user
 
     def _section(self, title: str) -> None:
         self.stdout.write(f"\n{title}")

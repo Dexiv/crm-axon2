@@ -16,6 +16,7 @@ import uuid
 from typing import Any
 
 from axon.core.events.aggregate import Aggregate, AggregateNotFound, DomainError
+from axon.core.references import ensure_belongs
 
 # ТЗ 3.1.6: сообщения до 8 000 символов, превышение возвращает ошибку.
 # Это предел системы; профиль может задать меньший (К-1, assistant.max_message_chars).
@@ -62,6 +63,11 @@ class Dialog(Aggregate):
     ) -> None:
         if self.exists:
             raise DomainError("Диалог уже открыт")
+        # Ни карточка клиента, ни версия профиля здесь не проверяются: моделей
+        # `Client` и `ProfileVersion` ещё нет, и эти идентификаторы ни в одной
+        # организации ни на что не указывают, то есть «чужой» от «выдуманного»
+        # неотличим в принципе. Проверки добавляются вместе с моделями —
+        # журнал расхождений, Р-24.
         self._emit(
             "dialog.opened",
             {
@@ -141,6 +147,10 @@ class Dialog(Aggregate):
         self._require_open()
         if self.assigned_to_human == str(user_id):
             return
+        # Перехватить диалог может только сотрудник этой организации (RBAC-09).
+        # Проверка после отсечения повтора: у уже ведущего она пройдена, и
+        # повторное нажатие кнопки не стоит лишнего запроса к базе.
+        ensure_belongs("user", user_id, field="/user_id")
         if self.led_by_human:
             raise DomainError("Диалог уже ведёт другой сотрудник")
         self._emit(

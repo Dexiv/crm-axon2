@@ -25,6 +25,7 @@ from rest_framework.views import exception_handler as drf_handler
 
 from axon.core.events.aggregate import AggregateNotFound, DomainError
 from axon.core.events.models import ConcurrencyError, VersionGap
+from axon.core.references import UnknownReference
 from axon.core.tenancy import TenantContextMissing, TenantMismatch
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,11 @@ CODES: dict[type, tuple[str, int]] = {
     # 409 сообщил бы, что объект существует.
     AggregateNotFound: ("E_NOT_FOUND", 404),
     DomainError: ("E_CONFLICT", 409),
+    # Ссылка на объект, которого нет в организации запроса. Это `400` с указанием
+    # поля, а не `404`: не найден не сам объект запроса, а значение одного его поля.
+    # Для чужого и для выдуманного идентификатора ответ одинаков, поэтому
+    # неотличимость по К-10 сохраняется.
+    UnknownReference: ("E_VALIDATION", 400),
 }
 
 HUMAN = {
@@ -108,7 +114,10 @@ def handler(exc, context):
         code, status = resolved
         message = _message_for(exc, code)
         details = _details_for(exc)
-        return Response(build(code, message, details=details), status=status)
+        return Response(
+            build(code, message, field=_field_for(exc), details=details),
+            status=status,
+        )
 
     response = drf_handler(exc, context)
     if response is not None:
@@ -134,6 +143,16 @@ def _message_for(exc, code: str) -> str:
     if isinstance(exc, drf.ValidationError):
         return HUMAN["E_VALIDATION"]
     return HUMAN.get(code, "Ошибка")
+
+
+def _field_for(exc) -> str | None:
+    """Указатель JSON Pointer на поле, из-за которого отказ (ADR-0019).
+
+    Берётся с исключения, если оно его несёт. Так слой представления не обязан
+    знать про каждый тип ошибки отдельно: поле объявляет тот, кто отказывает,
+    потому что только он знает, какое поле виновато.
+    """
+    return getattr(exc, "field", None)
 
 
 def _details_for(exc) -> dict:
