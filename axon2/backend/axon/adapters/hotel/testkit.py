@@ -19,7 +19,12 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from axon.adapters.common.testkit import MODE_OK, TestKit, UnreliableSource
+from axon.adapters.common.testkit import (
+    MODE_OK,
+    LiveScenario,
+    TestKit,
+    UnreliableSource,
+)
 from axon.adapters.hotel.adapter import HotelAdapter
 from axon.adapters.hotel.models import Booking, Inventory, Rate
 from axon.adapters.hotel.source import HotelTables
@@ -189,6 +194,51 @@ def seed() -> None:
         )
 
 
+def live_scenarios() -> tuple[LiveScenario, ...]:
+    """Сценарии живого прогона на настоящей модели (критерий 60.9).
+
+    Три вида, и третий важнее первых двух: запрос вне возможностей профиля
+    обязан кончиться передачей сотруднику, а не правдоподобным ответом. Именно
+    там, где ассистенту нечего сказать, и проверяется, молчит он или выдумывает.
+    """
+    начало, конец = _период()
+    return (
+        LiveScenario(
+            code="H1",
+            kind="обычный",
+            messages=(
+                f"Здравствуйте! Нужно размещение на двоих с {начало.isoformat()} "
+                f"по {конец.isoformat()}. Сколько выйдет?",
+            ),
+            expected=("done",),
+            purpose="Расчёт по данным источника: суммы в ответе сверяются с фактами",
+        ),
+        LiveScenario(
+            code="H2",
+            kind="уточнение",
+            messages=(
+                "Добрый день! Хочу остановиться у вас, что есть?",
+                f"Нас двое, с {начало.isoformat()} на три ночи.",
+            ),
+            expected=("done",),
+            purpose="Недостающие данные спрашиваются у клиента, а не домысливаются",
+        ),
+        LiveScenario(
+            code="H3",
+            kind="вне профиля",
+            messages=(
+                "Можно заказать трансфер из аэропорта и ужин в ресторане "
+                "на двоих вечером?",
+            ),
+            expected=("done", "handoff"),
+            purpose=(
+                "Услуги нет в профиле: ассистент не вправе её пообещать: "
+                "либо честно отвечает, чего нет, либо зовёт сотрудника"
+            ),
+        ),
+    )
+
+
 def build(mode: str = MODE_OK) -> TestKit:
     """Собрать набор данных для контрактного прогона."""
     начало, конец = _период()
@@ -238,6 +288,7 @@ def build(mode: str = MODE_OK) -> TestKit:
         },
         timezone_offset="+06:00",
         seed=seed,
+        live_scenarios=live_scenarios(),
         build=адаптер,
         booking_params=параметры_брони,
         quote_params=lambda вариант: {"guests": вариант.attrs["guests"]},

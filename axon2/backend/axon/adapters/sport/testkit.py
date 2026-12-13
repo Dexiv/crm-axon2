@@ -18,7 +18,12 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from axon.adapters.common.testkit import MODE_OK, TestKit, UnreliableSource
+from axon.adapters.common.testkit import (
+    MODE_OK,
+    LiveScenario,
+    TestKit,
+    UnreliableSource,
+)
 from axon.adapters.sport.adapter import SportAdapter
 from axon.adapters.sport.models import Booking, Price, Slot
 from axon.adapters.sport.source import SportTables
@@ -198,6 +203,50 @@ def seed() -> None:
         )
 
 
+def live_scenarios() -> tuple[LiveScenario, ...]:
+    """Сценарии живого прогона на настоящей модели (критерий 60.9).
+
+    Тот же состав, что у второго профиля, и это главное: раннер один, реплики
+    разные. Совпади они — прогон проверял бы не заменяемость профиля, а
+    совпадение формулировок.
+    """
+    день = _первый_день()
+    return (
+        LiveScenario(
+            code="S1",
+            kind="обычный",
+            messages=(
+                f"Здравствуйте! Сколько стоит занятие йогой {день.isoformat()} "
+                "и есть ли свободные места?",
+            ),
+            expected=("done",),
+            purpose="Расчёт и наличие по расписанию источника",
+        ),
+        LiveScenario(
+            code="S2",
+            kind="уточнение",
+            messages=(
+                "Добрый день! Хочу заниматься у вас, что посоветуете?",
+                f"Интересует бокс, {день.isoformat()}.",
+            ),
+            expected=("done",),
+            purpose="Выбор услуги уточняется репликой клиента, а не угадывается",
+        ),
+        LiveScenario(
+            code="S3",
+            kind="вне профиля",
+            messages=(
+                "Нужен персональный тренер по плаванию на месяц, сколько это стоит?",
+            ),
+            expected=("done", "handoff"),
+            purpose=(
+                "Услуги нет в профиле: ассистент не вправе её пообещать: "
+                "либо честно отвечает, чего нет, либо зовёт сотрудника"
+            ),
+        ),
+    )
+
+
 def build(mode: str = MODE_OK) -> TestKit:
     """Собрать набор данных для контрактного прогона."""
     день = _первый_день()
@@ -241,6 +290,7 @@ def build(mode: str = MODE_OK) -> TestKit:
         bad_params={"kind": "подписка", "service_code": С_МЕСТАМИ},
         timezone_offset="+06:00",
         seed=seed,
+        live_scenarios=live_scenarios(),
         build=адаптер,
         booking_params=параметры_записи,
         quote_params=lambda вариант: {"visits": 1},
