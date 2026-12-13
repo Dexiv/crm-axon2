@@ -16,5 +16,10 @@ class HotelConfig(AppConfig):
         """
         from axon.adapters.hotel.adapter import HotelAdapter
         from axon.adapters.registry import registry
+        from axon.core.ports.adapter_catalog import set_default_catalog
 
         registry.register(HotelAdapter)
+        # Реестр называет себя каталогом приложения: службы профиля
+        # спрашивают каталог у ядра, а не импортируют адаптеры, —
+        # иначе обработчик HTTP увидел бы их по цепочке (АИ-3).
+        set_default_catalog(registry)

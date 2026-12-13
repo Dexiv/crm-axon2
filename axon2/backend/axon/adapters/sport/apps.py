@@ -14,6 +14,11 @@ class SportConfig(AppConfig):
         адаптеров при его добавлении не правились — это и есть критерий 60.5.
         """
         from axon.adapters.registry import registry
+        from axon.core.ports.adapter_catalog import set_default_catalog
         from axon.adapters.sport.adapter import SportAdapter
 
         registry.register(SportAdapter)
+        # Реестр называет себя каталогом приложения: службы профиля
+        # спрашивают каталог у ядра, а не импортируют адаптеры, —
+        # иначе обработчик HTTP увидел бы их по цепочке (АИ-3).
+        set_default_catalog(registry)

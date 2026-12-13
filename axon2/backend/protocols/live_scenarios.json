@@ -38,6 +38,25 @@
       "took_place": false,
       "matched": false,
       "reply": ""
+    },
+    {
+      "code": "H1",
+      "adapter": "hotel",
+      "kind": "обычный",
+      "at": "2026-12-13T21:14:41+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done"
+      ],
+      "outcome": "handoff",
+      "reason": "provider_error",
+      "seconds": 1.3,
+      "llm_calls": 1,
+      "verdict": null,
+      "took_place": false,
+      "matched": false,
+      "reply": ""
     }
   ]
 }

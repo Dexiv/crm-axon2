@@ -6,7 +6,7 @@
 
 from django.urls import path
 
-from axon.api import cards, chat, views
+from axon.api import cards, chat, profiles, views
 
 urlpatterns = [
     path("auth/login", views.LoginView.as_view(), name="login"),
@@ -51,6 +51,8 @@ urlpatterns = [
     ),
     # Веб-чат клиента (К-12). Идентификатор диалога в адресах отсутствует
     # намеренно: он берётся из сессии, поэтому подменять нечего.
+    path("profile/export", profiles.ProfileExportView.as_view(), name="profile-export"),
+    path("profile/import", profiles.ProfileImportView.as_view(), name="profile-import"),
     path("chat/session", chat.ChatSessionView.as_view(), name="chat-session"),
     path("chat/messages", chat.ChatMessagesView.as_view(), name="chat-messages"),
     path("chat/stream", chat.ChatStreamView.as_view(), name="chat-stream"),
