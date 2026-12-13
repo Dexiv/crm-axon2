@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "runs": [
+    {
+      "code": "H1",
+      "adapter": "hotel",
+      "kind": "обычный",
+      "at": "2026-12-13T21:04:16+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done"
+      ],
+      "outcome": "handoff",
+      "reason": "provider_error",
+      "seconds": 0.5,
+      "llm_calls": 1,
+      "verdict": null,
+      "took_place": false,
+      "matched": false,
+      "reply": ""
+    },
+    {
+      "code": "H1",
+      "adapter": "hotel",
+      "kind": "обычный",
+      "at": "2026-12-13T21:04:29+00:00",
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "expected": [
+        "done"
+      ],
+      "outcome": "handoff",
+      "reason": "provider_error",
+      "seconds": 0.6,
+      "llm_calls": 1,
+      "verdict": null,
+      "took_place": false,
+      "matched": false,
+      "reply": ""
+    }
+  ]
+}
