@@ -36,3 +36,7 @@ logs/
 c.txt
 cookies.txt
 *.cookies
+
+# Рабочее расписание Celery beat: состояние прогона, а не исходник.
+celerybeat-schedule
+celerybeat.pid

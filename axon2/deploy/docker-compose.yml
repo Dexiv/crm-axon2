@@ -35,6 +35,16 @@ x-env-app: &env-app
   <<: *env-base
   AXON_DB_USER: ${AXON_DB_USER:-axon_app}
   AXON_DB_PASSWORD: ${AXON_DB_PASSWORD:-axon_app}
+  # Поставщик модели и ключи (ADR-0003, АИ-2). Значения берутся из `.env`
+  # рядом с этим файлом; в репозиторий он не попадает. По умолчанию стоит
+  # заглушка: случайный запуск не должен ни стоить денег, ни ходить в сеть.
+  AXON_LLM_PROVIDER: ${AXON_LLM_PROVIDER:-fake}
+  AXON_GEMINI_API_KEY: ${AXON_GEMINI_API_KEY:-}
+  AXON_GEMINI_MODEL: ${AXON_GEMINI_MODEL:-gemini-3.8-flash}
+  AXON_GEMINI_THINKING_BUDGET: ${AXON_GEMINI_THINKING_BUDGET:-}
+  AXON_OPENROUTER_API_KEY: ${AXON_OPENROUTER_API_KEY:-}
+  AXON_OPENROUTER_MODEL: ${AXON_OPENROUTER_MODEL:-}
+  AXON_VERIFICATION_MODE: ${AXON_VERIFICATION_MODE:-enforce}
 
 services:
   db:

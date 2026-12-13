@@ -205,7 +205,12 @@ AXON_LLM_PROVIDER = env("AXON_LLM_PROVIDER", "fake")
 # Ключ поставщика живёт только в окружении сервера: ни в профиле, ни в базе, ни
 # в журнале его нет (АИ-2, К-1.3).
 AXON_GEMINI_API_KEY = env("AXON_GEMINI_API_KEY", "")
-AXON_GEMINI_MODEL = env("AXON_GEMINI_MODEL", "gemini-2.0-flash")
+AXON_GEMINI_MODEL = env("AXON_GEMINI_MODEL", "gemini-3.8-flash")
+
+# Предел токенов рассуждения. Пусто — модель решает сама; `0` — рассуждение
+# выключено. Настройка нужна из-за срока хода: рассуждение тратит и время, и
+# выходные токены (замер 14.12.2026 — журнал Р-41).
+AXON_GEMINI_THINKING_BUDGET = env("AXON_GEMINI_THINKING_BUDGET", "")
 
 # ─────────────────────────── API ───────────────────────────
 

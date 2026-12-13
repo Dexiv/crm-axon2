@@ -51,7 +51,9 @@ from axon.core.ports.llm_provider import (
 logger = logging.getLogger(__name__)
 
 БАЗОВЫЙ_АДРЕС = "https://generativelanguage.googleapis.com/v1beta"
-МОДЕЛЬ_ПО_УМОЛЧАНИЮ = "gemini-2.0-flash"
+#: Модель по умолчанию. Имя проверено живым вызовом 14.12.2026: прежнее
+#: (`gemini-2.0-flash`) поставщик снял и сам подсказал замену в теле ответа.
+МОДЕЛЬ_ПО_УМОЛЧАНИЮ = "gemini-3.8-flash"
 
 #: Роли в терминах поставщика. У него их две: «пользователь» и «модель»; ответ
 #: инструмента приходит ролью пользователя отдельной частью сообщения.
@@ -63,6 +65,35 @@ logger = logging.getLogger(__name__)
 
 #: Причины остановки, означающие отказ по правилам поставщика, а не ответ.
 ОТКАЗ_ПО_ПРАВИЛАМ = frozenset({"SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"})
+
+#: Причина остановки «кончился предел выходных токенов». Текст при этом есть,
+#: но он оборван, и выдавать его за ответ нельзя.
+ОБРЫВ = "MAX_TOKENS"
+
+#: Ключи схемы параметров, которые поставщик принимает. Он читает не JSON Schema
+#: целиком, а подмножество OpenAPI: лишний ключ — не предупреждение, а отказ 400
+#: по всему запросу. Пропускаем известное, остальное отбрасываем молча.
+КЛЮЧИ_СХЕМЫ = frozenset(
+    {
+        "type",
+        "format",
+        "description",
+        "nullable",
+        "enum",
+        "items",
+        "properties",
+        "required",
+        "minimum",
+        "maximum",
+        "minItems",
+        "maxItems",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "anyOf",
+        "default",
+    }
+)
 
 
 class GeminiProvider(LlmProvider):
@@ -151,6 +182,13 @@ class GeminiProvider(LlmProvider):
             тело["system_instruction"] = {"parts": [{"text": req.system}]}
         if req.params.seed is not None:
             тело["generationConfig"]["seed"] = req.params.seed
+        бюджет = _бюджет_рассуждения()
+        if бюджет is not None:
+            # Современные модели тратят выходной предел и время ещё и на
+            # рассуждение. Замер 14.12.2026: без настройки 42 с и 322 токена
+            # мыслей, с нулевым бюджетом — 31 с и мыслей нет. При сроке хода в
+            # 60 с (ТЗ 3.4.2) это разница между «успели» и «не успели».
+            тело["generationConfig"]["thinkingConfig"] = {"thinkingBudget": бюджет}
         if req.tools:
             тело["tools"] = [
                 {
@@ -158,7 +196,7 @@ class GeminiProvider(LlmProvider):
                         {
                             "name": и.name,
                             "description": и.description,
-                            "parameters": и.parameters,
+                            "parameters": _схема(и.parameters),
                         }
                         for и in req.tools
                     ]
@@ -195,6 +233,16 @@ class GeminiProvider(LlmProvider):
             )
 
         кандидат = кандидаты[0] if isinstance(кандидаты[0], dict) else {}
+        if кандидат.get("finishReason") == ОБРЫВ:
+            # Текст сохраняется в ответе: он пойдёт в журнал попытки, и по нему
+            # видно, на чём модель остановилась. Но наружу это отказ, а не
+            # ответ — иначе клиент получит оборванную фразу.
+            return LlmResponse(
+                text=_текст_частей(кандидат),
+                error_code=errors.MODEL_TRUNCATED,
+                latency_ms=задержка_мс,
+                usage=_расход(документ),
+            )
         if кандидат.get("finishReason") in ОТКАЗ_ПО_ПРАВИЛАМ:
             return LlmResponse(
                 error_code=errors.MODEL_REFUSED,
@@ -223,6 +271,13 @@ class GeminiProvider(LlmProvider):
                         id=f"{вызов['name']}#{номер}",
                         name=вызов["name"],
                         arguments=аргументы if isinstance(аргументы, dict) else {},
+                        # Подпись рассуждения лежит рядом с вызовом, а не внутри
+                        # него, и обязана вернуться поставщику вместе с ним.
+                        provider_state=(
+                            кусок["thoughtSignature"]
+                            if isinstance(кусок.get("thoughtSignature"), str)
+                            else None
+                        ),
                     )
                 )
 
@@ -244,6 +299,36 @@ class GeminiProvider(LlmProvider):
 # ─────────────────────────── вспомогательное ───────────────────────────
 
 
+def _схема(узел: Any) -> Any:
+    """Схема параметров инструмента в том виде, который принимает поставщик.
+
+    Схемы инструментов пишутся по JSON Schema (К-7) и содержат ключи, которых
+    поставщик не знает: `additionalProperties: false` он отвергает отказом 400
+    на весь запрос. Выбрасывать такие ключи безопасно: запрет лишних полей
+    держится на нашей проверке аргументов, а не на подсказке модели — модель
+    может прислать что угодно в любом случае, и разбирает это валидатор.
+
+    Отбор идёт по разрешённым ключам, а не по запрещённым: список неизвестного
+    поставщику заранее неизвестен нам, а список понятого — известен.
+
+    Под `properties` лежат имена полей, а не ключи схемы: там отбирать нечего, и
+    фильтр, применённый к ним, вычистил бы сами поля инструмента.
+    """
+    if isinstance(узел, dict):
+        отобранное: dict[str, Any] = {}
+        for ключ, значение in узел.items():
+            if ключ not in КЛЮЧИ_СХЕМЫ:
+                continue
+            if ключ == "properties" and isinstance(значение, dict):
+                отобранное[ключ] = {имя: _схема(поле) for имя, поле in значение.items()}
+            else:
+                отобранное[ключ] = _схема(значение)
+        return отобранное
+    if isinstance(узел, list):
+        return [_схема(элемент) for элемент in узел]
+    return узел
+
+
 def _сообщение(сообщение: ChatMessage) -> dict[str, Any]:
     """Реплика разговора в формате поставщика.
 
@@ -255,10 +340,7 @@ def _сообщение(сообщение: ChatMessage) -> dict[str, Any]:
     if сообщение.tool_calls:
         return {
             "role": РОЛЬ_ПОСТАВЩИКА[Role.ASSISTANT],
-            "parts": [
-                {"functionCall": {"name": в.name, "args": в.arguments}}
-                for в in сообщение.tool_calls
-            ],
+            "parts": [_вызов_инструмента(в) for в in сообщение.tool_calls],
         }
     if сообщение.role is Role.TOOL:
         return {
@@ -281,12 +363,36 @@ def _сообщение(сообщение: ChatMessage) -> dict[str, Any]:
     }
 
 
+def _вызов_инструмента(вызов: ToolCall) -> dict[str, Any]:
+    """Вызов модели, возвращаемый ей же в историю.
+
+    Подпись рассуждения уходит обратно нетронутой. Без неё поставщик отвергает
+    запрос целиком (замер 14.12.2026: 400 `missing a thought_signature`), то
+    есть ход с инструментами не доходит даже до ответа. Подпись непрозрачна: её
+    нельзя ни прочитать, ни сочинить — только вернуть ту же.
+    """
+    часть: dict[str, Any] = {
+        "functionCall": {"name": вызов.name, "args": вызов.arguments}
+    }
+    if вызов.provider_state:
+        часть["thoughtSignature"] = вызов.provider_state
+    return часть
+
+
 def _ответ_инструмента(содержимое: str) -> dict[str, Any]:
     try:
         разобрано = json.loads(содержимое)
     except (ValueError, TypeError):
         return {"result": содержимое}
     return разобрано if isinstance(разобрано, dict) else {"result": разобрано}
+
+
+def _текст_частей(кандидат: dict[str, Any]) -> str | None:
+    части = ((кандидат.get("content") or {}).get("parts")) or []
+    собрано = "\n".join(
+        к["text"] for к in части if isinstance(к, dict) and isinstance(к.get("text"), str)
+    ).strip()
+    return собрано or None
 
 
 def _мс(начало: float) -> int:
@@ -301,6 +407,10 @@ def _код_по_состоянию(код: int) -> str | None:
         return errors.MODEL_RATE_LIMIT
     if код in (401, 403):
         return errors.MODEL_AUTH
+    if код == 404:
+        # Модели с таким именем у поставщика нет. Чинится настройкой, а не
+        # повтором и не правкой разбора.
+        return errors.MODEL_NOT_FOUND
     if 500 <= код < 600:
         return errors.MODEL_SERVER_ERROR
     # Прочие четырёхсотые — несогласие поставщика с самим запросом: повтор его
@@ -321,13 +431,42 @@ def _расход(документ: dict[str, Any]) -> Usage | None:
         return None
     запрос = сведения.get("promptTokenCount")
     ответ = сведения.get("candidatesTokenCount")
-    if not isinstance(запрос, int) and not isinstance(ответ, int):
+    # Токены рассуждения тарифицируются как выходные и входят в предел
+    # `maxOutputTokens`. Не сложи мы их с ответом — смета прогонов оказалась бы
+    # заниженной в разы: на простом вопросе рассуждение заняло 93 токена из 97
+    # (замер 14.12.2026).
+    размышления = сведения.get("thoughtsTokenCount")
+    выход = None
+    if isinstance(ответ, int) or isinstance(размышления, int):
+        выход = (ответ if isinstance(ответ, int) else 0) + (
+            размышления if isinstance(размышления, int) else 0
+        )
+    if not isinstance(запрос, int) and выход is None:
         return None
     return Usage(
         prompt_tokens=запрос if isinstance(запрос, int) else None,
-        completion_tokens=ответ if isinstance(ответ, int) else None,
+        completion_tokens=выход,
         cost_source=CostSource.UNKNOWN,
     )
+
+
+def _бюджет_рассуждения() -> int | None:
+    """Сколько токенов модели разрешено потратить на рассуждение.
+
+    `None` означает «не вмешиваться»: модель решает сама. Ноль выключает
+    рассуждение. Настройка нужна потому, что рассуждение оплачивается как
+    выходные токены и расходует срок хода, а для короткого уточняющего вопроса
+    оно не окупается.
+    """
+    from django.conf import settings
+
+    значение = getattr(settings, "AXON_GEMINI_THINKING_BUDGET", "")
+    if значение in ("", None):
+        return None
+    try:
+        return int(значение)
+    except (TypeError, ValueError):
+        return None
 
 
 def _ключ_из_настроек() -> str:
