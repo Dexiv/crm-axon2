@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "axon.organizations",
     "axon.core.events",
     "axon.clients",
+    "axon.profiles",
     "axon.projections",
 ]
 

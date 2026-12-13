@@ -89,7 +89,15 @@ jobs:
           PYTHONPATH: backend
         run: lint-imports
 
-      - name: 4. Тесты изоляции тенантов и матрицы прав
+      - name: 4. Схема профиля собрана из кода, а не правлена руками
+        working-directory: axon2/backend
+        # Файл схемы отдаётся фронтенду для построения форм, и второй копии
+        # схемы не существует (К-1). Правка файла руками потерялась бы при
+        # следующей сборке, а формы строились бы не по той схеме, по которой
+        # сервер проверяет.
+        run: python manage.py build_profile_schema --check
+
+      - name: 5. Тесты изоляции тенантов и матрицы прав
         working-directory: axon2/backend
         run: python -m pytest tests -q
 
