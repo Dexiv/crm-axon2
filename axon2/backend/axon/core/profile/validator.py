@@ -43,15 +43,21 @@ CODE_LIMIT = "E_LIMIT_EXCEEDED"
 
 @dataclass(frozen=True)
 class Violation:
-    """Одно нарушение: что не так и где именно."""
+    """Одно нарушение: что не так и где именно.
+
+    `klass` заполняется только проверками публикации (P1…P5 из К-2 п. 5):
+    структурной проверке класс не нужен, у неё он всегда один.
+    """
 
     code: str
     path: str
     message: str
+    klass: str = ""
 
     def __str__(self) -> str:
         место = self.path or "<корень документа>"
-        return f"{место}: {self.message}"
+        начало = f"[{self.klass}] " if self.klass else ""
+        return f"{начало}{место}: {self.message}"
 
 
 @dataclass(frozen=True)
