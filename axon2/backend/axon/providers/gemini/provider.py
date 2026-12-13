@@ -38,6 +38,7 @@ from axon.providers.gemini.transport import (
     UrllibTransport,
 )
 from axon.core.ports.llm_provider import (
+    ChatMessage,
     CostSource,
     LlmProvider,
     LlmRequest,
@@ -135,13 +136,7 @@ class GeminiProvider(LlmProvider):
         сообщений, разделение прав держалось бы только на порядке строк.
         """
         тело: dict[str, Any] = {
-            "contents": [
-                {
-                    "role": РОЛЬ_ПОСТАВЩИКА[с.role],
-                    "parts": [{"text": с.content}],
-                }
-                for с in req.messages
-            ],
+            "contents": [_сообщение(с) for с in req.messages],
             "generationConfig": {
                 # Параметры уходят строками `Decimal`, приведёнными к числу: сам
                 # `Decimal` в JSON не сериализуется, а `float` даёт разное
@@ -247,6 +242,51 @@ class GeminiProvider(LlmProvider):
 
 
 # ─────────────────────────── вспомогательное ───────────────────────────
+
+
+def _сообщение(сообщение: ChatMessage) -> dict[str, Any]:
+    """Реплика разговора в формате поставщика.
+
+    Три вида: обычный текст, запрос модели на вызов инструмента и ответ
+    инструмента. Последние два поставщик различает по виду части сообщения, а
+    не по тексту: модель, не увидевшая в истории собственного вызова, повторит
+    его, а не прочитает ответ.
+    """
+    if сообщение.tool_calls:
+        return {
+            "role": РОЛЬ_ПОСТАВЩИКА[Role.ASSISTANT],
+            "parts": [
+                {"functionCall": {"name": в.name, "args": в.arguments}}
+                for в in сообщение.tool_calls
+            ],
+        }
+    if сообщение.role is Role.TOOL:
+        return {
+            "role": РОЛЬ_ПОСТАВЩИКА[Role.TOOL],
+            "parts": [
+                {
+                    "functionResponse": {
+                        "name": сообщение.tool_name or "tool",
+                        # Ответ инструмента уходит объектом: поставщик ждёт
+                        # именно объект, а строку показал бы модели как текст
+                        # неизвестного происхождения.
+                        "response": _ответ_инструмента(сообщение.content),
+                    }
+                }
+            ],
+        }
+    return {
+        "role": РОЛЬ_ПОСТАВЩИКА[сообщение.role],
+        "parts": [{"text": сообщение.content}],
+    }
+
+
+def _ответ_инструмента(содержимое: str) -> dict[str, Any]:
+    try:
+        разобрано = json.loads(содержимое)
+    except (ValueError, TypeError):
+        return {"result": содержимое}
+    return разобрано if isinstance(разобрано, dict) else {"result": разобрано}
 
 
 def _мс(начало: float) -> int:

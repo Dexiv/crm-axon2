@@ -23,9 +23,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from contextlib import contextmanager
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from typing import Iterator
 
@@ -44,6 +47,7 @@ from axon.assistant.models import (
     VerificationRecord,
 )
 from axon.assistant.services import finish_turn, seconds_left
+from axon.assistant.tools.executor import ToolSession
 from axon.core.dialog.aggregate import Dialog
 from axon.core.events.aggregate import DomainError
 from axon.core.events.models import ConcurrencyError
@@ -68,6 +72,12 @@ logger = logging.getLogger(__name__)
 STAGE_CONTEXT = "context_build"
 STAGE_CALL = "llm_call_{номер}"
 STAGE_VERIFY = "verify_{номер}"
+STAGE_TOOLS = "tools"
+
+#: Предел вызовов модели в одном ходе: попытки ответа плюс круги с
+#: инструментами. Предел нужен не для экономии: модель, зациклившаяся на
+#: вызовах, израсходовала бы срок хода, и клиент не получил бы ответа вовсе.
+MAX_LLM_CALLS = 6
 STAGE_SEND = "send"
 
 #: Режим проверки ответа. В режиме наблюдения правила работают и пишут записи,
@@ -163,9 +173,15 @@ def conduct(
         # смотреть в пустой экран, пока идёт самая долгая часть хода.
         _сообщить_о_начале(диалог, ход)
 
-        факты = _факты_хода(ход, профиль)
+        сессия = ToolSession(
+            turn=ход,
+            profile=профиль,
+            today=datetime.now(ZoneInfo(профиль.timezone or "UTC")).date(),
+            locale=профиль.locale or "ru-RU",
+        )
         сообщения = list(запрос.messages)
         попытка = 0
+        вызовов_модели = 0
         отчёт: Report | None = None
         предел = min(профиль.max_corrections, settings.ASSISTANT_MAX_CORRECTIONS)
 
@@ -173,17 +189,26 @@ def conduct(
             остаток = seconds_left(ход)
             if остаток <= 0:
                 return _по_таймауту(ход, "срок вышел до вызова модели")
+            if вызовов_модели >= MAX_LLM_CALLS:
+                # Модель не сошлась с инструментами за отведённое число кругов.
+                # Спорить дальше дешевле не станет: разговор ведёт человек.
+                исход = _передать(ход, REASON_MAX_CORRECTIONS)
+                break
 
-            with этапы.step(STAGE_CALL.format(номер=попытка + 1)):
+            with этапы.step(STAGE_CALL.format(номер=вызовов_модели + 1)):
                 ответ = поставщик.generate(
                     LlmRequest(
                         system=запрос.system,
                         messages=сообщения,
-                        tools=запрос.tools,
+                        # Набор инструментов пересчитывается перед каждым
+                        # вызовом: этап разговора мог смениться прямо внутри
+                        # хода, когда ассистент записал названное клиентом (К-7).
+                        tools=сессия.tools(),
                         params=параметры,
                         timeout_s=остаток,
                     )
                 )
+            вызовов_модели += 1
             record_llm_call(ход, поставщик, ответ, параметры)
 
             if ответ.timed_out:
@@ -193,6 +218,19 @@ def conduct(
                     ход, REASON_PROVIDER, error_code=ответ.error_code or ""
                 )
                 break
+
+            if ответ.tool_calls:
+                # Круг с инструментами попыткой исправления не считается:
+                # ассистент не ошибся, он собирает сведения.
+                with этапы.step(STAGE_TOOLS):
+                    сообщения = сообщения + _круг_инструментов(
+                        сессия, ответ.tool_calls
+                    )
+                if сессия.handoff_reason:
+                    исход = _передать(ход, сессия.handoff_reason)
+                    break
+                continue
+
             черновик = (ответ.text or "").strip()
             if not черновик:
                 # Пустой ответ отправлять нельзя: клиент получил бы пустую
@@ -203,7 +241,7 @@ def conduct(
             with этапы.step(STAGE_VERIFY.format(номер=попытка + 1)):
                 отчёт = verify_reply(
                     text=черновик,
-                    facts=факты,
+                    facts=_факты_хода(ход, профиль, сессия),
                     enabled_groups=профиль.verification_groups or None,
                 )
             _записать_проверку(ход, попытка, отчёт)
@@ -406,7 +444,35 @@ def _режим() -> str:
     return режим if режим in (MODE_ENFORCE, MODE_OBSERVE) else MODE_ENFORCE
 
 
-def _факты_хода(ход: AssistantTurn, профиль: ProfileSnapshot) -> FactSet:
+def _круг_инструментов(сессия: ToolSession, вызовы: list) -> list[ChatMessage]:
+    """Исполнить вызовы модели и вернуть переписку круга.
+
+    В историю уходит и сам вызов, и ответ на него. Без вызова модель не увидит,
+    о чём спрашивала, и попросит то же самое снова; без ответа — не узнает, что
+    получилось.
+
+    Отказ возвращается ответом, а не молчанием: модель должна понять, почему
+    вызов не состоялся, и либо переспросить клиента, либо позвать человека.
+    """
+    исходы = [сессия.run(вызов) for вызов in вызовы]
+    переписка: list[ChatMessage] = [
+        ChatMessage(role=Role.ASSISTANT, tool_calls=tuple(вызовы))
+    ]
+    for вызов, исход in zip(вызовы, исходы):
+        переписка.append(
+            ChatMessage(
+                role=Role.TOOL,
+                content=json.dumps(исход.payload, ensure_ascii=False),
+                tool_call_id=вызов.id,
+                tool_name=вызов.name,
+            )
+        )
+    return переписка
+
+
+def _факты_хода(
+    ход: AssistantTurn, профиль: ProfileSnapshot, сессия: ToolSession | None = None
+) -> FactSet:
     """Факты, против которых проверяется ответ (К-3, К-6).
 
     Собирает их предметный адаптер, а не оркестратор: что считать фактом в
@@ -418,14 +484,14 @@ def _факты_хода(ход: AssistantTurn, профиль: ProfileSnapshot)
     неизвестностью. Так и надо: ответ, основанный ни на чём, отправлять нельзя
     именно тогда, когда источник фактов отвалился.
     """
-    ход_контекст = {
-        "profile_version_id": str(ход.profile_version_id),
-        "organization_id": str(ход.organization_id),
-        # Инструментов в этом ходе ещё нет: вызовы модели к ним добавятся
-        # следующим шагом (К-7). До тех пор в фактах только ассортимент
-        # профиля — и ни одного подтверждения операции, что для правила G4
-        # означает «обещать нечего».
-    }
+    ход_контекст = (
+        сессия.turn_context()
+        if сессия is not None
+        else {
+            "profile_version_id": str(ход.profile_version_id),
+            "organization_id": str(ход.organization_id),
+        }
+    )
     try:
         адаптер = adapters.create(профиль.adapter_name, профиль.adapter_version)
     except (AdapterUnavailable, ValueError):

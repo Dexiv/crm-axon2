@@ -345,6 +345,24 @@ class SportAdapter(DomainAdapterBase):
         профиль: ProfileSnapshot,
         operation_ref: str,
     ) -> Reservation:
+        # Вариант называется ссылкой, которую выдал подбор (К-7): по ней
+        # восстанавливаются и услуга, и занятие, и вид записи.
+        ссылка = params.get("offer_id")
+        if isinstance(ссылка, str) and ссылка and not params.get("kind"):
+            код_из_ссылки, хвост = self._разобрать(ссылка)
+            услуга_ссылки = профиль.service(код_из_ссылки)
+            if услуга_ссылки is None:
+                raise AdapterError(
+                    errors.OFFER_NOT_FOUND,
+                    f"Профиль не называет услугу {код_из_ссылки!r}",
+                )
+            params = {
+                **params,
+                "kind": услуга_ссылки.unit,
+                "service_code": код_из_ссылки,
+                **({"slot_id": хвост} if хвост != АБОНЕМЕНТ else {}),
+            }
+
         вид = params.get("kind")
         if вид not in (ЕДИНИЦА_ЗАНЯТИЯ, ЕДИНИЦА_АБОНЕМЕНТА):
             raise AdapterError(

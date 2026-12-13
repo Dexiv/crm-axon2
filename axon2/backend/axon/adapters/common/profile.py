@@ -64,6 +64,12 @@ class ProfileSnapshot:
     #: (К-6): третья попытка означает, что модель не справляется, и спорить с
     #: ней дальше дешевле не станет.
     max_corrections: int = 2
+    #: Поля заявки, сценарий и перечень операций. Адаптеру они не нужны, но
+    #: снимок читает и ассистент: два разных читателя одного документа однажды
+    #: разошлись бы в том, что считать его содержанием.
+    fields: tuple[dict[str, Any], ...] = ()
+    scenario: dict[str, Any] = field(default_factory=dict)
+    operations: tuple[str, ...] = ()
     services: tuple[Service, ...] = ()
     fallback_prices: dict[str, Money] = field(default_factory=dict)
 
@@ -174,6 +180,13 @@ def snapshot_of(version) -> ProfileSnapshot:
             поправок
             if isinstance(поправок, int) and not isinstance(поправок, bool)
             else ПОПРАВОК_ПО_УМОЛЧАНИЮ
+        ),
+        fields=tuple(
+            п for п in payload.get("fields") or [] if isinstance(п, dict)
+        ),
+        scenario=dict(payload.get("scenario") or {}),
+        operations=tuple(
+            о for о in payload.get("operations") or [] if isinstance(о, str)
         ),
         currency=str(meta.get("currency", "")),
         money_scale=шкала,

@@ -287,16 +287,33 @@ class HotelAdapter(DomainAdapterBase):
         профиль: ProfileSnapshot,
         operation_ref: str,
     ) -> Reservation:
-        код = params.get("service_code")
-        if not isinstance(код, str) or not код:
-            raise AdapterError(
-                errors.INVALID_PARAMS, "Код услуги обязателен при записи брони"
+        # Вариант называется ссылкой, которую выдал подбор (К-7). Модель не
+        # собирает его из частей: собранный заново, он мог бы не совпасть с
+        # тем, что ей показали, и клиент получил бы не то, что выбирал.
+        ссылка = params.get("offer_id")
+        if isinstance(ссылка, str) and ссылка:
+            услуга, ночи = self._вариант(ссылка, профиль)
+            заезд, выезд = ночи[0], ночи[-1] + timedelta(days=1)
+            гостей = parsing.целое(params.get("guests"), "guests", по_умолчанию=1)
+        else:
+            # Путь без ссылки оставлен для вызовов помимо модели: раннера
+            # прогонов, переноса данных, ручной проверки.
+            код = params.get("service_code")
+            if not isinstance(код, str) or not код:
+                raise AdapterError(
+                    errors.INVALID_PARAMS,
+                    "Нужна ссылка на вариант либо код услуги с датами",
+                )
+            заезд, выезд, гостей = self._период(params, профиль)
+            услуга, ночи = self._вариант(
+                parsing.ссылка_на_вариант(код, заезд.isoformat(), выезд.isoformat()),
+                профиль,
             )
-        заезд, выезд, гостей = self._период(params, профиль)
-        услуга, ночи = self._вариант(
-            parsing.ссылка_на_вариант(код, заезд.isoformat(), выезд.isoformat()),
-            профиль,
-        )
+        if гостей < 1 or гостей > MAX_GUESTS:
+            raise AdapterError(
+                errors.INVALID_PARAMS,
+                f"Гостей {гостей}: допустимо от 1 до {MAX_GUESTS}",
+            )
 
         вместимость = parsing.целое(услуга.attrs.get("capacity"), "capacity")
         if вместимость is not None and гостей > вместимость:
