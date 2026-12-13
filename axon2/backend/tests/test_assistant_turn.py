@@ -605,3 +605,36 @@ def test_текст_попытки_хранится_в_двух_видах(world
         попытка = AssistantTurnAttempt.objects.filter(attempt_no=0).get()
         assert попытка.text_raw == сырой
         assert попытка.text_clean == сырой.strip()
+
+
+def test_ход_идёт_на_версии_профиля_диалога_а_не_на_текущей(world, ход):
+    """Критерий 60.3 и инвариант АИ-6: диалог, начатый на версии N, доигрывается
+    на версии N — и после публикации N+1, и после отката.
+
+    Иначе переписка, уже состоявшаяся, задним числом велась бы по другим ценам и
+    другому ассортименту: клиенту обещано одно, а в журнале — другое.
+    """
+    from axon.adapters.hotel import testkit as hotel_testkit
+    from axon.adapters.registry import registry as adapters
+    from axon.assistant.models import TurnTrace
+    from axon.profiles.services import publish, rollback_to
+
+    with organization_scope(str(world.a.org.id)):
+        # Версия, на которой начат диалог, — та, что в фикстуре стенда.
+        начальная = ход.profile_version_id
+
+        следующая = publish(hotel_testkit.profile(), catalog=adapters)
+        assert следующая.id != начальная, "контроль не пройден: версия не сменилась"
+
+        conduct(claim_turn(ход.id), provider=заглушка(FakeStep(text=ОТВЕТ_МОДЕЛИ)))
+
+        след = TurnTrace.objects.get(turn_id=ход.id)
+        assert след.profile_version_id == начальная, (
+            "ход пошёл по текущей версии профиля вместо версии диалога (АИ-6)"
+        )
+
+        # И после отката закрепление не меняется: откат — это новая версия, а не
+        # переписывание истории (К-2 п. 3).
+        rollback_to(следующая.number, catalog=adapters)
+        ход.refresh_from_db()
+        assert ход.profile_version_id == начальная
