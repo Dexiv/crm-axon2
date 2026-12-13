@@ -149,6 +149,21 @@ CELERY_TASK_DEFAULT_QUEUE = "service"
 CELERY_TASK_ROUTES = {
     "axon.workers.assistant.*": {"queue": "assistant"},
 }
+# Какие модули задач воркер обязан импортировать при старте.
+#
+# Без этой строки воркер поднимается с ПУСТЫМ списком задач и отвечает на каждую
+# «Received unregistered task». Автопоиск Celery ищет модуль `tasks.py` внутри
+# приложений Django, а задачи лежат в `axon/workers/` — это не приложение и не
+# `tasks.py`, и найти их ему неоткуда.
+#
+# Ошибка не видна ни одному тесту: тесты зовут функции задач напрямую, а в
+# прогоне с откатом транзакции задача в очередь и не уходит. Обнаружилась она
+# при первом живом запуске — и это ровно тот случай, ради которого живой запуск
+# и нужен.
+CELERY_IMPORTS = (
+    "axon.workers.assistant",
+    "axon.workers.watchdog",
+)
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 

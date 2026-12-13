@@ -190,9 +190,12 @@ def test_след_хода_содержит_этапы_и_время(world, хо
         след = TurnTrace.objects.get(turn_id=ход.id)
         имена = [э["name"] for э in след.stages]
         assert имена == ["context_build", "llm_call_1", "verify_1", "send"]
-        assert след.verification == {"G4": "pass"} or след.verification == {}, (
-            f"свод проверки в следе хода неожиданный: {след.verification}"
-        )
+        # Свод несёт вердикт и число попыток, а не только разбивку по группам:
+        # пустая разбивка означает «проверять было нечего», и отличать её от
+        # «проверка не выполнялась» отчёт обязан (К-9).
+        assert след.verification["verdict"] == "pass"
+        assert след.verification["attempts"] == 1
+        assert след.verification["groups"] == {}
         assert all("started_at" in э and "finished_at" in э for э in след.stages)
         assert след.profile_version_id == ход.profile_version_id
 

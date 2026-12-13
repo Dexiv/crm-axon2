@@ -570,6 +570,24 @@ def record_llm_call(
     )
 
 
+def _свод_проверки(отчёт: Report | None, ход: AssistantTurn) -> dict:
+    """Свод проверки для следа хода (К-9).
+
+    Пустой словарь означал бы «проверка не выполнялась», а не «проверять было
+    нечего», и в отчёте эти два случая неразличимы. Поэтому свод несёт сам
+    вердикт, число попыток и разбивку по группам: ответ, в котором не нашлось ни
+    одного проверяемого утверждения, — законный исход, и выглядеть он должен
+    именно так, а не как пропущенная проверка.
+    """
+    if отчёт is None:
+        return {"verdict": None, "note": "проверка не выполнялась"}
+    return {
+        "verdict": str(отчёт.verdict),
+        "attempts": ход.attempts + 1,
+        "groups": отчёт.by_group(),
+    }
+
+
 def _записать_след(
     ход: AssistantTurn,
     этапы: Stages,
@@ -589,7 +607,7 @@ def _записать_след(
                 "profile_version_id": ход.profile_version_id,
                 "model": поставщик.model,
                 "stages": этапы.items,
-                "verification": отчёт.by_group() if отчёт is not None else {},
+                "verification": _свод_проверки(отчёт, ход),
                 "handoff_reason": исход.handoff_reason,
                 "total_latency_ms": этапы.total_ms,
             },
