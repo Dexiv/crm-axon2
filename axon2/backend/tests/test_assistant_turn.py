@@ -35,7 +35,16 @@ from axon.workers.watchdog import sweep_deadlines
 pytestmark = pytest.mark.django_db
 
 ТЕКСТ_КЛИЕНТА = "Есть свободные номера на выходные?"
-ОТВЕТ_МОДЕЛИ = "Свободен стандартный номер, уточню даты"
+
+#: Ответ, проходящий проверку: он ничего не утверждает о наличии и о
+#: выполненных операциях, а спрашивает недостающее. Прежний вариант
+#: («Свободен стандартный номер») проверку не прошёл — и правильно не прошёл:
+#: фактов о наличии в ходе нет, значит утверждать нечего (АИ-13).
+ОТВЕТ_МОДЕЛИ = "Уточните, пожалуйста, даты заезда и выезда."
+
+#: Ответ с обещанием, которого нечем подтвердить. На нём проверяется цикл
+#: исправления и режим наблюдения.
+ОТВЕТ_С_ОБЕЩАНИЕМ = "Забронировано, ждём вас."
 
 
 class ПоставщикКоторыйНеДолженБытьВызван(LlmProvider):
@@ -180,7 +189,10 @@ def test_след_хода_содержит_этапы_и_время(world, хо
 
         след = TurnTrace.objects.get(turn_id=ход.id)
         имена = [э["name"] for э in след.stages]
-        assert имена == ["context_build", "llm_call_1", "send"]
+        assert имена == ["context_build", "llm_call_1", "verify_1", "send"]
+        assert след.verification == {"G4": "pass"} or след.verification == {}, (
+            f"свод проверки в следе хода неожиданный: {след.verification}"
+        )
         assert all("started_at" in э and "finished_at" in э for э in след.stages)
         assert след.profile_version_id == ход.profile_version_id
 
@@ -463,3 +475,133 @@ def test_повторная_доставка_задачи_безвредна(wor
     assert второй == "skipped"
     with organization_scope(str(world.a.org.id)):
         assert события(ход.dialog_id).count("message.sent") == 1
+
+
+# ─────────────── проверка ответа и цикл исправления (К-6) ───────────────
+
+
+def test_непрошедший_проверку_ответ_переписывается_дважды_и_уходит_сотруднику(
+    world, ход
+):
+    """К-6 и ТЗ 3.2.5: не более двух исправлений, затем передача сотруднику.
+
+    Модель трижды обещает бронь, которой не было. Система трижды не пропускает
+    ответ и отдаёт диалог человеку — вместо того чтобы отправить обещание,
+    которое никто не сможет выполнить. Это и есть предмет защиты работы в
+    действии.
+    """
+    from axon.assistant.models import AssistantTurnAttempt, VerificationRecord
+
+    with organization_scope(str(world.a.org.id)):
+        исход = conduct(
+            claim_turn(ход.id),
+            provider=заглушка(FakeStep(text=ОТВЕТ_С_ОБЕЩАНИЕМ)),
+        )
+
+        assert исход.state == AssistantTurn.State.FAILED
+        assert исход.handoff_reason == "max_corrections"
+        assert "message.sent" not in события(ход.dialog_id), (
+            "обещание, которого нечем подтвердить, всё-таки ушло клиенту"
+        )
+        assert "dialog.handoff" in события(ход.dialog_id)
+
+        # Три вызова модели: черновик и два исправления, не больше (К-6).
+        assert LlmCallRecord.objects.count() == 3
+        попытки = list(
+            AssistantTurnAttempt.objects.filter(turn=ход).order_by("attempt_no")
+        )
+        assert [п.attempt_no for п in попытки] == [0, 1, 2]
+        assert all(not п.was_sent for п in попытки)
+        assert all(п.verdict == "fail" for п in попытки)
+
+        # Записи проверки есть по каждой попытке: без знаменателя частоту
+        # срабатываний не посчитать (ТЗ 6.3.3).
+        записи = VerificationRecord.objects.filter(turn=ход)
+        assert записи.count() >= 3
+        assert set(записи.values_list("attempt", flat=True)) == {0, 1, 2}
+        assert set(записи.values_list("group", flat=True)) == {"G4"}
+
+
+def test_исправленный_ответ_отправляется(world, ход):
+    """Цикл исправления работает в обе стороны: исправился — отправляем."""
+    from axon.assistant.models import AssistantTurnAttempt
+
+    with organization_scope(str(world.a.org.id)):
+        исход = conduct(
+            claim_turn(ход.id),
+            provider=заглушка(
+                FakeStep(text=ОТВЕТ_С_ОБЕЩАНИЕМ),
+                FakeStep(text=ОТВЕТ_МОДЕЛИ),
+            ),
+        )
+
+        assert исход.state == AssistantTurn.State.DONE
+        assert LlmCallRecord.objects.count() == 2
+        попытки = {
+            п.attempt_no: п.was_sent
+            for п in AssistantTurnAttempt.objects.filter(turn=ход)
+        }
+        assert попытки == {0: False, 1: True}
+        ход.refresh_from_db()
+        assert ход.attempts == 1
+
+
+def test_в_режиме_наблюдения_ответ_уходит_но_записи_создаются(
+    world, ход, settings
+):
+    """Режим `observe` (К-6): правила работают, но отправку не блокируют.
+
+    Нужен роли R9: частоту срабатываний по группам надо измерить, не влияя на
+    пользователей. Проверка при этом считает вердикт честно — иначе режим
+    наблюдения искажал бы те самые измерения, ради которых он и нужен.
+    """
+    from axon.assistant.models import VerificationRecord
+
+    settings.AXON_VERIFICATION_MODE = "observe"
+
+    with organization_scope(str(world.a.org.id)):
+        исход = conduct(
+            claim_turn(ход.id),
+            provider=заглушка(FakeStep(text=ОТВЕТ_С_ОБЕЩАНИЕМ)),
+        )
+
+        assert исход.state == AssistantTurn.State.DONE, "в наблюдении ответ не ушёл"
+        assert "message.sent" in события(ход.dialog_id)
+        # Вердикт записан настоящий, а не подогнанный под режим.
+        записи = VerificationRecord.objects.filter(turn=ход)
+        assert записи.count() >= 1
+        assert "fail" in set(записи.values_list("verdict", flat=True))
+        # Переписывать не просили: вызов модели был один.
+        assert LlmCallRecord.objects.count() == 1
+
+
+def test_запись_проверки_несёт_обе_стороны_сравнения(world, ход):
+    """Без них журнал отвечает «не сошлось» и не даёт ни разобрать случай, ни
+    возразить проверке — а возражать ей сотрудник должен иметь возможность."""
+    from axon.assistant.models import VerificationRecord
+
+    with organization_scope(str(world.a.org.id)):
+        conduct(
+            claim_turn(ход.id),
+            provider=заглушка(FakeStep(text=ОТВЕТ_С_ОБЕЩАНИЕМ)),
+        )
+
+        запись = VerificationRecord.objects.filter(verdict="fail").first()
+        assert запись is not None
+        assert запись.claimed.get("text"), "не записано, что утверждал текст"
+        assert "statuses" in запись.expected, "не записано, что говорит источник"
+        assert запись.reason_code == "no_successful_operation"
+
+
+def test_текст_попытки_хранится_в_двух_видах(world, ход):
+    """ADR-0017: внешнее средство проверки обязано получить ровно то, что выдала
+    модель, — иначе сравнение выиграно за счёт нашей же очистки текста."""
+    from axon.assistant.models import AssistantTurnAttempt
+
+    сырой = "  Забронировано, ждём вас.  "
+    with organization_scope(str(world.a.org.id)):
+        conduct(claim_turn(ход.id), provider=заглушка(FakeStep(text=сырой)))
+
+        попытка = AssistantTurnAttempt.objects.filter(attempt_no=0).get()
+        assert попытка.text_raw == сырой
+        assert попытка.text_clean == сырой.strip()

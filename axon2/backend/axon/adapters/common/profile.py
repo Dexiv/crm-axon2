@@ -55,6 +55,15 @@ class ProfileSnapshot:
     company_name: str = ""
     #: Пожелание к стилю ответов из профиля (К-1, `assistant.style_hint`).
     style_hint: str = ""
+    #: Имя и версия предметного адаптера: по ним он берётся из реестра (К-3).
+    adapter_name: str = ""
+    adapter_version: str = ""
+    #: Группы правил проверки ответа, включённые профилем (К-6).
+    verification_groups: tuple[str, ...] = ()
+    #: Сколько раз ассистенту разрешено переписать ответ. Верхняя граница — 2
+    #: (К-6): третья попытка означает, что модель не справляется, и спорить с
+    #: ней дальше дешевле не станет.
+    max_corrections: int = 2
     services: tuple[Service, ...] = ()
     fallback_prices: dict[str, Money] = field(default_factory=dict)
 
@@ -89,6 +98,9 @@ ProfileReader = Callable[[str], ProfileSnapshot]
 
 
 ШКАЛА_ПО_УМОЛЧАНИЮ = 2
+
+#: Сколько исправлений ответа разрешено, если профиль не говорит иного (К-6).
+ПОПРАВОК_ПО_УМОЛЧАНИЮ = 2
 
 
 def _шкала(значение) -> int:
@@ -144,12 +156,25 @@ def snapshot_of(version) -> ProfileSnapshot:
 
     компания = payload.get("company") or {}
     ассистент = payload.get("assistant") or {}
+    адаптер = payload.get("adapter") or {}
+    проверка = payload.get("verification") or {}
+    поправок = проверка.get("max_corrections")
 
     return ProfileSnapshot(
         version_id=str(version.id),
         number=version.number,
         company_name=str(компания.get("legal_name") or meta.get("name") or ""),
         style_hint=str(ассистент.get("style_hint") or ""),
+        adapter_name=str(адаптер.get("name") or ""),
+        adapter_version=str(адаптер.get("version") or ""),
+        verification_groups=tuple(
+            г for г in (проверка.get("enabled_groups") or ()) if isinstance(г, str)
+        ),
+        max_corrections=(
+            поправок
+            if isinstance(поправок, int) and not isinstance(поправок, bool)
+            else ПОПРАВОК_ПО_УМОЛЧАНИЮ
+        ),
         currency=str(meta.get("currency", "")),
         money_scale=шкала,
         timezone=str(meta.get("timezone", "UTC")),

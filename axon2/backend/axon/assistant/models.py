@@ -220,3 +220,84 @@ class TurnTrace(TenantModel):
 
     def __str__(self) -> str:
         return f"След хода {self.turn_id}"
+
+
+class AssistantTurnAttempt(TenantModel):
+    """Попытка ответа: что именно предложила модель (К-6, ADR-0017).
+
+    Сохраняется **каждая** попытка, включая отброшенные и не отправленные из-за
+    таймаута или перехвата. Набор, в котором остаются только отправленные
+    ответы, показал бы в отчёте сплошной успех — а интересны как раз те, что не
+    прошли проверку.
+
+    Два поля текста нужны по существу. `text_raw` — ровно то, что выдала модель:
+    его получает внешнее средство проверки при сравнении по ТЗ 6.3.3.
+    `text_clean` — то, что поступило нашим правилам. Разделение снимает вопрос,
+    не выигран ли результат за счёт собственной очистки текста.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    turn = models.ForeignKey(
+        AssistantTurn, on_delete=models.PROTECT, related_name="attempts_log"
+    )
+    #: 0 — первичный черновик, 1..2 — исправления.
+    attempt_no = models.PositiveSmallIntegerField()
+    text_raw = models.TextField()
+    text_clean = models.TextField()
+    verdict = models.CharField(max_length=16)
+    was_sent = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(TenantModel.Meta):
+        db_table = "assistant_turn_attempts"
+        ordering = ["turn", "attempt_no"]
+        constraints = [
+            *TenantModel.Meta.constraints,
+            models.UniqueConstraint(
+                fields=["organization", "turn", "attempt_no"],
+                name="assistant_attempts_turn_no_uq",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"Попытка {self.attempt_no} хода {self.turn_id} ({self.verdict})"
+
+
+class VerificationRecord(TenantModel):
+    """Одно срабатывание правила проверки ответа (К-6).
+
+    Запись несёт обе стороны сравнения: что утверждал текст и что говорит
+    источник. Без них журнал отвечает «не сошлось» и не позволяет ни разобрать
+    случай, ни возразить проверке — а возражать ей сотрудник должен иметь
+    возможность.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    turn = models.ForeignKey(
+        AssistantTurn, on_delete=models.PROTECT, related_name="verifications"
+    )
+    attempt = models.PositiveSmallIntegerField()
+    group = models.CharField(max_length=2)
+    rule_id = models.CharField(max_length=64)
+    verdict = models.CharField(max_length=16)
+    #: Что утверждал текст и что говорит источник.
+    claimed = models.JSONField(default=dict)
+    expected = models.JSONField(default=dict)
+    source_ref = models.CharField(max_length=200, blank=True, default="")
+    reason_code = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(TenantModel.Meta):
+        db_table = "verification_records"
+        ordering = ["turn", "attempt", "group"]
+        constraints = [*TenantModel.Meta.constraints]
+        indexes = [
+            # Экран журнала проверок фильтрует по ходу, группе и вердикту
+            # (задача R4-90-16).
+            models.Index(
+                fields=["turn", "verdict"], name="verifications_turn_verdict_ix"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.rule_id}: {self.verdict}"

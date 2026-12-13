@@ -163,6 +163,13 @@ ASSISTANT_MAX_CORRECTIONS = 2
 # чаще: между «срок вышел» и «сторож это заметил» и так есть целый интервал.
 ASSISTANT_WATCHDOG_INTERVAL_SECONDS = 2
 
+# Режим проверки ответа (К-6): `enforce` — не пропускать ответ, не прошедший
+# проверку; `observe` — правила работают и пишут записи, но отправку не
+# блокируют. Наблюдение нужно роли R9 для измерения частоты срабатываний без
+# влияния на пользователей (ТЗ 6.3.3), и по умолчанию оно выключено: режим, в
+# котором проверка ничего не останавливает, не должен включаться случайно.
+AXON_VERIFICATION_MODE = env("AXON_VERIFICATION_MODE", "enforce")
+
 CELERY_BEAT_SCHEDULE = {
     "sweep-assistant-deadlines": {
         "task": "axon.workers.watchdog.sweep_deadlines",
