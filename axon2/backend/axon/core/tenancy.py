@@ -64,6 +64,20 @@ class TenantMismatch(ValidationError):
     """Попытка записать объект в организацию, отличную от контекста."""
 
 
+class TenantIsolationViolation(RuntimeError):
+    """Попытка расширить доступ до чужой организации или до всех сразу.
+
+    Отдельный класс, а не голый `RuntimeError`, по одной причине: код, который
+    ловит сбои пачкой (`except Exception`), обязан иметь возможность пропустить
+    **это** исключение наружу. Нарушение изоляции — ошибка в коде, а не
+    временная неполадка; превращённое в обычный отказ, оно выглядит как
+    «источник недоступен», и ни в одном журнале его потом не найти.
+
+    Наследуется от `RuntimeError`, чтобы уже написанные обработчики и тесты,
+    ожидающие `RuntimeError`, продолжали работать.
+    """
+
+
 def get_current_organization_id() -> str | None:
     return _current_organization_id.get()
 
@@ -94,7 +108,7 @@ def organization_scope(organization_id: str) -> Iterator[None]:
     organization_id = str(organization_id)
     current = _current_organization_id.get()
     if current is not None and current != organization_id:
-        raise RuntimeError(
+        raise TenantIsolationViolation(
             f"organization_scope({organization_id}) недопустим внутри контекста "
             f"организации {current}: это повышение доступа до чужого тенанта"
         )
@@ -117,7 +131,7 @@ def system_scope() -> Iterator[None]:
     Легитимные случаи контекста организации не имеют, поэтому запрет им не мешает.
     """
     if _current_organization_id.get() is not None:
-        raise RuntimeError(
+        raise TenantIsolationViolation(
             "system_scope() недопустим внутри контекста организации: "
             "это повышение доступа до всех тенантов"
         )

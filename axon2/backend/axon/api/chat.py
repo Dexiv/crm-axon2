@@ -38,13 +38,23 @@ from axon.clients.models import (
 )
 from axon.api.cards import MESSAGE_TYPES
 from axon.core.dialog.aggregate import MAX_MESSAGE_CHARS, Dialog
+from axon.core.events.aggregate import DomainError
 from axon.core.events.models import current_version, load as load_events
 from axon.core.tenancy import organization_scope, system_scope
 from axon.organizations.models import Organization
+# Версия профиля для нового диалога. Имя при импорте изменено нарочно: в этом
+# модуле уже есть `current_version` журнала событий, и две разные «текущие
+# версии» в одном файле — заготовка для подстановки одной вместо другой.
+from axon.profiles.services import current_version as current_profile_version
 
 # Имя клиента по умолчанию: настоящее имя он может назвать позже сам или его
 # впишет сотрудник. Пустым оставить нельзя — карточка требует непустого имени.
 ANONYMOUS_NAME = "Клиент веб-чата"
+
+#: Предел длины ключа виджета. Совпадает с длиной колонки: более длинное
+#: значение не может совпасть ни с одной организацией, и ходить за ним в базу
+#: незачем.
+WIDGET_KEY_MAX_CHARS = 64
 
 
 def _text(request) -> str:
@@ -90,8 +100,13 @@ class ChatSessionView(APIView):
             )
 
         widget_key = (request.data or {}).get("widget_key")
-        if not widget_key:
+        # Тип и длина проверяются до обращения к базе. Список или словарь вместо
+        # строки дошли бы до `filter()` и дали пятисотую ошибку вместо отказа с
+        # указанием поля: на публичной границе так нельзя (К-7, проверка входа).
+        if not isinstance(widget_key, str) or not widget_key.strip():
             raise ValidationError({"widget_key": "Ключ виджета обязателен"})
+        if len(widget_key) > WIDGET_KEY_MAX_CHARS:
+            raise ValidationError({"widget_key": "Ключ виджета слишком длинный"})
 
         # Организация ищется вне контекста тенанта: контекста ещё нет, он
         # устанавливается по результату этого поиска. Это и есть то самое
@@ -107,16 +122,29 @@ class ChatSessionView(APIView):
 
         token = new_token()
         with organization_scope(str(organization.id)):
+            версия = current_profile_version()
+            if версия is None:
+                # Диалог закрепляется за версией профиля (К-2 п. 4) и
+                # доигрывается по ней (АИ-6). Без опубликованной версии
+                # закреплять не за чем: ассистенту неизвестен ни ассортимент, ни
+                # валюта, ни сценарий. Открыть чат «пока без профиля» значило бы
+                # завести разговор, который потом нельзя ни продолжить, ни
+                # воспроизвести.
+                #
+                # Ответ отличается от ответа на негодный ключ виджета, и это
+                # допустимо: ключ виджета публичен — он лежит в коде страницы, —
+                # поэтому «ключ есть, но чат не настроен» ничего не раскрывает.
+                # Формулировка без внутренней терминологии: «профиль не
+                # опубликован» посетителю виджета ничего не объясняет, зато
+                # рассказывает об устройстве системы. Владельцу страницы
+                # сказанного достаточно, чтобы понять, где искать.
+                raise DomainError("Чат этой организации ещё не настроен")
             with transaction.atomic():
                 client = Client.objects.create(full_name=ANONYMOUS_NAME)
                 dialog = Dialog.new()
                 dialog.open(
                     client_id=client.id,
-                    # Версии профиля пока нет: модель появится у роли R3. Диалог
-                    # требует значение, поэтому подставляется идентификатор
-                    # карточки клиента как заведомо существующий. Это заглушка,
-                    # и она отмечена в журнале расхождений (Р-27).
-                    profile_version_id=client.id,
+                    profile_version_id=версия.id,
                     channel="web",
                     actor={"kind": "client"},
                 )

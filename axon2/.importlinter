@@ -151,6 +151,23 @@ forbidden_modules =
     axon.core.verification
     axon.projections
 
+[importlinter:contract:k3-adaptery-ne-vidyat-crm]
+name = К-3: adapters не обращаются к моделям CRM и к службам профиля
+type = forbidden
+# Требование контракта К-3 «адаптер не обращается к моделям CRM напрямую».
+# Контракт выше (adapters и providers импортируют из ядра только core.ports)
+# закрывает агрегаты, но не прикладные пакеты, а карточка клиента живёт именно
+# там. Что адаптеру РАЗРЕШЕНО сверх core.ports и почему — в ADR-0024:
+# core.tenancy (таблицы адаптера тенантные, АИ-10) и profiles.models (снимок
+# настройки, по которой адаптер работает). Службы профиля не разрешены: через
+# них адаптер дотянулся бы до публикации и до валидатора, то есть до ядра.
+source_modules =
+    axon.adapters
+forbidden_modules =
+    axon.clients
+    axon.profiles.services
+
+
 [importlinter:contract:projections-tolko-events]
 name = ADR-0005: projections импортирует из ядра только core.events
 type = forbidden

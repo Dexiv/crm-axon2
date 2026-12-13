@@ -29,6 +29,7 @@ import pytest
 from django.conf import settings
 from django.db import connection, connections
 from django.test.utils import setup_databases, teardown_databases
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from axon.core.dialog.aggregate import Dialog
@@ -40,7 +41,10 @@ from axon.core.tenancy import (
     system_scope,
 )
 from axon.clients.models import Client
+from axon.core.profile.canonical import checksum
+from axon.core.profile.schema_builder import SCHEMA_VERSION
 from axon.organizations.models import Organization, User
+from axon.profiles.models import ProfileVersion
 
 # Одинаковые идентификаторы агрегатов в двух организациях.
 SHARED_DIALOG_ID = uuid.UUID("11111111-1111-4111-8111-111111111111")
@@ -158,6 +162,86 @@ def django_db_setup(django_db_blocker):
             teardown_databases(конфигурация, verbosity=0)
 
 
+@dataclass
+class ПустойТенант:
+    """Организация с учётными записями и без единой строки данных."""
+
+    org: Organization
+    admin: User
+    staff: User
+    client: User
+
+
+@dataclass
+class ПустойМир:
+    a: ПустойТенант
+    b: ПустойТенант
+
+
+@pytest.fixture
+def пустые_организации(db) -> "ПустойМир":
+    """Две организации без диалогов, заявок и версий профиля.
+
+    Нужна тем наборам, которые проверяют не изоляцию, а сам движок: счётчик
+    версий профиля, классы запрета публикации, откат. Стенд `world` для них не
+    подходит с тех пор, как он публикует организациям по версии профиля (без неё
+    ссылку диалога не на что сверять, журнал Р-24). Общий стенд заставил бы их
+    считать версии от единицы вместо нуля, и каждая правка стенда красила бы
+    проверки публикации — то есть показывала бы не то, что сломалось.
+    """
+    return ПустойМир(a=_пустой("A"), b=_пустой("B"))
+
+
+def _пустой(label: str) -> ПустойТенант:
+    org = _make_org(label)
+    return ПустойТенант(
+        org=org,
+        admin=_make_user(org, label, "admin"),
+        staff=_make_user(org, label, "staff"),
+        client=_make_user(org, label, "client"),
+    )
+
+
+def _опубликованная_версия(label: str) -> uuid.UUID:
+    """Версия профиля организации стенда.
+
+    Создаётся моделью напрямую, а не публикацией через `profiles.services`, и
+    это осознанно. Стенд проверяет изоляцию тенантов, а публикация тянет за
+    собой пять классов запрета и реестр адаптеров: привяжи стенд к ним — и
+    четыре сотни проверок изоляции начнут краснеть от правки в проверках
+    публикации, то есть покажут не то, что сломалось.
+
+    Документ при этом настоящий, а не пустой: по нему видно, на что ссылается
+    диалог, и его можно прочитать снимком профиля, если понадобится.
+    """
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "meta": {
+            "name": f"Организация {label}",
+            "locale": "ru-RU",
+            "currency": "KGS",
+            "timezone": "Asia/Bishkek",
+            "money_scale": 2,
+        },
+        "company": {"legal_name": f"ОсОО «{label}»"},
+        "services": [{"code": "base", "title": "Услуга", "unit": "item"}],
+        "fields": [],
+        "scenario": {"initial_stage": "greet", "stages": [], "transitions": []},
+        "operations": [],
+        "adapter": {"name": "hotel", "version": "1.0"},
+    }
+    версия = ProfileVersion.objects.create(
+        number=1,
+        schema_version=SCHEMA_VERSION,
+        payload=payload,
+        checksum=checksum(payload),
+        status=ProfileVersion.Status.PUBLISHED,
+        published_at=timezone.now(),
+        note="стенд тестов изоляции",
+    )
+    return версия.id
+
+
 def _make_org(label: str) -> Organization:
     suffix = uuid.uuid4().hex[:8]
     return Organization.objects.create(
@@ -183,12 +267,13 @@ def _seed(label: str) -> Tenant:
     staff = _make_user(org, label, "staff")
     client = _make_user(org, label, "client")
     canary = f"AXON-CANARY-PII-{label}"
-    # Настоящая карточка клиента, а не случайный идентификатор: ссылку на
-    # клиента агрегат диалога теперь сверяет с организацией (ISO-06, Р-24).
+    # Настоящая карточка клиента и настоящая версия профиля, а не случайные
+    # идентификаторы: обе ссылки агрегаты теперь сверяют с организацией
+    # (ISO-06, Р-24 закрыт).
     with organization_scope(org.id):
         карточка = Client.objects.create(full_name=f"Клиент {label} {canary}")
+        profile = _опубликованная_версия(label)
     client_card_id = карточка.id
-    profile = uuid.uuid4()
 
     with organization_scope(org.id):
         dialog = Dialog.new()

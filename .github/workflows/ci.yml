@@ -97,7 +97,15 @@ jobs:
         # сервер проверяет.
         run: python manage.py build_profile_schema --check
 
-      - name: 5. Тесты изоляции тенантов и матрицы прав
+      - name: 5. Контрактный набор адаптеров (критерий 60.6)
+        working-directory: axon2/backend
+        # Отдельным шагом, хотя следующий прогоняет и его: критерий R3.6
+        # принимается по логу сборки, и «23 из 23 на каждой реализации» должно
+        # читаться в нём само, а не вычисляться из общего числа тестов.
+        # Ключ -v печатает пары «имя и версия» адаптеров в именах проверок.
+        run: python -m pytest tests/adapter_contract -v --no-header -q
+
+      - name: 6. Тесты изоляции тенантов и матрицы прав
         working-directory: axon2/backend
         run: python -m pytest tests -q
 

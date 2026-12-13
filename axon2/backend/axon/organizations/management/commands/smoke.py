@@ -37,8 +37,13 @@ from axon.core.tenancy import (
     organization_scope,
     system_scope,
 )
+from axon.core.ports.domain_adapter import AdapterContext
+from axon.adapters.hotel import testkit as hotel_testkit
+from axon.adapters.registry import registry
+from axon.adapters.sport import testkit as sport_testkit
 from axon.clients.models import Client
 from axon.organizations.models import Organization, User
+from axon.profiles.services import publish
 from axon.projections.models import DialogListItem, RequestListItem
 from axon.projections.projector import rebuild
 
@@ -182,10 +187,13 @@ class Command(BaseCommand):
             except RuntimeError as exc:
                 self._check(True, f"отвергнуто: {str(exc).splitlines()[0]}")
 
-        profile_version = uuid.uuid4()
-        # Настоящая карточка клиента: ссылку на клиента агрегат диалога сверяет
-        # с организацией (ISO-06), и случайный идентификатор больше не проходит.
+        # Настоящая карточка клиента и настоящая опубликованная версия профиля:
+        # обе ссылки агрегат диалога сверяет с организацией (ISO-06), и
+        # случайные идентификаторы больше не проходят — ни тот ни другой
+        # (журнал Р-24). Случайную версию профиля здесь отвергла сама проверка,
+        # когда её включили: демонстрация показывала то, чего в базе нет.
         with organization_scope(alpha.id):
+            profile_version = publish(hotel_testkit.profile(), catalog=registry).id
             client = Client.objects.create(full_name="Иванов Иван").id
             client_beta_id = None
         with organization_scope(beta.id):
@@ -363,7 +371,67 @@ class Command(BaseCommand):
             f"     пересобрано из {result['событий']} событий журнала"
         )
 
-        self._section("12. Учётная запись для входа в API")
+        self._section("12. Два вида бизнеса обслуживаются одной сборкой (60.5)")
+        # Ядро не знает ни одного адаптера: оно берёт из профиля строки «имя» и
+        # «версия» и просит реестр. Поэтому ниже нет ни одной ветки «если
+        # гостиница — то…»: обе предметные области проходят через один и тот же
+        # вызов, и различает их только содержание профиля.
+        #
+        # Данные берутся из наборов самих адаптеров (`testkit`) — тех же, по
+        # которым их проверяет контрактный набор. Это данные, а не логика, и
+        # поставляются они вместе с адаптером нарочно: без них новую реализацию
+        # нечем ни проверить, ни показать.
+        self._check(
+            len(registry.available()) >= 2,
+            "в реестре адаптеров: "
+            + ", ".join(f"{имя} {версия}" for имя, версия in registry.available()),
+        )
+        with organization_scope(beta.id):
+            профиль_клуба = publish(sport_testkit.profile(), catalog=registry).id
+            sport_testkit.seed()
+        with organization_scope(alpha.id):
+            hotel_testkit.seed()
+
+        области = (
+            (alpha, profile_version, hotel_testkit),
+            (beta, профиль_клуба, sport_testkit),
+        )
+        for организация, версия, набор in области:
+            документ = набор.profile()
+            мета, строки_адаптера = документ["meta"], документ["adapter"]
+            with organization_scope(организация.id):
+                адаптер = registry.create(
+                    строки_адаптера["name"], строки_адаптера["version"]
+                )
+                ctx = AdapterContext(
+                    organization_id=str(организация.id),
+                    profile_version_id=str(версия),
+                    locale=мета["locale"],
+                    timezone=мета["timezone"],
+                    currency=мета["currency"],
+                    request_id="smoke",
+                )
+                варианты = адаптер.search_offers(набор.build().query, ctx)
+                расчёт = (
+                    адаптер.quote(варианты[0].offer_id, {}, ctx) if варианты else None
+                )
+                self._check(
+                    расчёт is not None and расчёт.total.amount_minor > 0,
+                    f"{мета['name']} — адаптер {адаптер.name} {адаптер.version}: "
+                    f"вариантов {len(варианты)}, итог расчёта "
+                    f"{расчёт.total.amount_minor if расчёт else '—'} "
+                    f"{расчёт.total.currency if расчёт else ''}",
+                )
+                if расчёт is not None:
+                    # Расчёт цены наличия НЕ подтверждает (АИ-13) — это видно и
+                    # в живой демонстрации, а не только в тестах.
+                    self._check(
+                        расчёт.availability_confirmed is False,
+                        "расчёт наличия не подтверждает: «забронировано» можно "
+                        "сказать только после успешной операции",
+                    )
+
+        self._section("13. Учётная запись для входа в API")
         email, password = STAFF_EMAIL, STAFF_PASSWORD
         self._check(
             user_alpha.check_password(password),
