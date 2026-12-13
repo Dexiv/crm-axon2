@@ -464,3 +464,62 @@ def test_сообщение_принято_даже_если_ход_не_пос�
         ]
         assert события.count("message.received") == 2
         assert события.count("dialog.handoff") == 1
+
+
+def test_ключ_чужой_организации_начинает_новый_разговор(world, make_client):
+    """Cookie чата общий на браузер, а компании разные (журнал Р-39).
+
+    Посетитель недавно писал в чат одной компании, потом открыл страницу
+    другой. Продолжить прежний разговор нельзя: он идёт с первой компанией, и
+    вторая его сообщений не увидит никогда — человек будет писать в пустоту.
+    """
+    from axon.clients.models import ClientSession
+
+    клиент, диалог_а = _открыть_чат(make_client, world.a.org)
+
+    # Тот же браузер, тот же cookie — но ключ другой организации.
+    ответ = клиент.post(
+        "/api/chat/session",
+        {"widget_key": world.b.org.widget_key},
+        format="json",
+    )
+
+    assert ответ.status_code == 201, body_text(ответ)
+    диалог_б = uuid.UUID(ответ.data["dialog_id"])
+    assert диалог_б != диалог_а, "разговор продолжился с чужой компанией"
+
+    # Новая сессия принадлежит той организации, чей виджет открыт.
+    with organization_scope(world.b.org.id):
+        сессия = ClientSession.objects.get(dialog_id=диалог_б)
+        assert сессия.organization_id == world.b.org.id
+
+    # Прежний разговор не тронут: он остался у первой компании.
+    with organization_scope(world.a.org.id):
+        assert ClientSession.objects.filter(dialog_id=диалог_а).exists()
+
+    # Дальше переписка идёт во второй организации.
+    отправка = клиент.post(
+        "/api/chat/messages", {"text": "Здравствуйте"}, format="json"
+    )
+    assert отправка.status_code == 202, body_text(отправка)
+    with organization_scope(world.b.org.id):
+        from axon.core.events.models import load as load_events
+
+        события = [
+            з.event_type for з in load_events(Dialog.aggregate_type, диалог_б)
+        ]
+        assert события.count("message.received") == 1
+
+
+def test_тот_же_ключ_продолжает_разговор(world, make_client):
+    """Перезагрузка страницы потерей cookie не является (К-12 п. 4)."""
+    клиент, диалог = _открыть_чат(make_client, world.a.org)
+
+    повтор = клиент.post(
+        "/api/chat/session",
+        {"widget_key": world.a.org.widget_key},
+        format="json",
+    )
+
+    assert повтор.status_code == 200, body_text(повтор)
+    assert uuid.UUID(повтор.data["dialog_id"]) == диалог
