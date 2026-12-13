@@ -203,7 +203,10 @@ export const api = {
   chatMessages: () =>
     request<{ items: Message[]; version: number }>("/api/chat/messages"),
   sendChatMessage: (text: string) =>
-    request<{ message_id: string; version: number }>("/api/chat/messages", {
+    // Ответ 202, а не 201: сообщение принято, ответ на него придёт каналом.
+    // `turn_id` нужен индикации ожидания — по нему она связывается с
+    // уведомлениями `assistant.working` и `assistant.timeout` (К-4.1).
+    request<{ message_id: string; turn_id: string | null; version: number }>("/api/chat/messages", {
       method: "POST",
       body: { text },
     }),

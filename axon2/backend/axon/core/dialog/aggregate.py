@@ -190,6 +190,38 @@ class Dialog(Aggregate):
             causation_id=turn_id,
         )
 
+    def assistant_started(self, *, turn_id: uuid.UUID) -> None:
+        """Ход ассистента начат (К-4.1, событие `assistant.working`).
+
+        Событие журнала, а не мимолётное уведомление, и это не перестраховка:
+        канал доставляет клиенту именно события диалога, и индикация «ответ
+        готовится» после переподключения браузера обязана догнаться так же, как
+        сообщения. Мимолётное уведомление при обрыве связи потерялось бы, и
+        клиент остался бы смотреть на пустой экран, не зная, ждут его или нет.
+        """
+        self._require_open()
+        self._emit(
+            "assistant.working",
+            {"turn_id": str(turn_id)},
+            actor={"kind": "assistant"},
+            causation_id=turn_id,
+        )
+
+    def assistant_timed_out(self, *, turn_id: uuid.UUID) -> None:
+        """Срок хода истёк (К-4.1, событие `assistant.timeout`, ТЗ 3.4.2).
+
+        Клиент узнаёт о задержке не позднее 5 с после срабатывания лимита —
+        отсюда и отдельное событие: молчание в ответ на вопрос выглядит для
+        человека одинаково и при работе, и при отказе.
+        """
+        self._require_open()
+        self._emit(
+            "assistant.timeout",
+            {"turn_id": str(turn_id)},
+            actor={"kind": "assistant"},
+            causation_id=turn_id,
+        )
+
     def close(self) -> None:
         self._require_open()
         self._emit("dialog.closed", {}, actor={"kind": "system"})
@@ -213,6 +245,15 @@ class Dialog(Aggregate):
 
     def _apply_dialog_released(self, payload: dict[str, Any]) -> None:
         self.assigned_to_human = None
+
+    def _apply_assistant_working(self, payload: dict[str, Any]) -> None:
+        # Состояния диалога эти два события не меняют: они говорят о ходе, а не
+        # о разговоре. Обработчики есть, потому что событие без обработчика
+        # агрегат восстановить не сможет, а канал — не разошлёт.
+        return None
+
+    def _apply_assistant_timeout(self, payload: dict[str, Any]) -> None:
+        return None
 
     def _apply_dialog_handoff(self, payload: dict[str, Any]) -> None:
         self.handoff_reason = payload["reason_code"]

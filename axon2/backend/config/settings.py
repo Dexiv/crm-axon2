@@ -50,6 +50,8 @@ INSTALLED_APPS = [
     # Поставщики языковой модели (ADR-0003). Выбор — значением
     # AXON_LLM_PROVIDER, без ветвлений в оркестраторе хода.
     "axon.providers",
+    # Ходы ассистента и телеметрия (К-4, К-9)
+    "axon.assistant",
 ]
 
 MIDDLEWARE = [
@@ -142,17 +144,6 @@ USE_I18N = True
 # не связанной с моделью.
 CELERY_BROKER_URL = env("REDIS_URL", "redis://127.0.0.1:6379/0")
 
-# ──────────────────────────── Поставщик модели ────────────────────────────
-#
-# Замена поставщика — значение настройки, а не правка кода (ТЗ 3.2.2, ADR-0003).
-# По умолчанию стоит заглушка: случайный запуск без явной настройки не должен
-# ни стоить денег, ни ходить в сеть. Зачётные прогоны включают поставщика явно.
-AXON_LLM_PROVIDER = env("AXON_LLM_PROVIDER", "fake")
-
-# Ключ поставщика живёт только в окружении сервера: ни в профиле, ни в базе, ни
-# в журнале его нет (АИ-2, К-1.3).
-AXON_GEMINI_API_KEY = env("AXON_GEMINI_API_KEY", "")
-AXON_GEMINI_MODEL = env("AXON_GEMINI_MODEL", "gemini-2.0-flash")
 CELERY_RESULT_BACKEND = None
 CELERY_TASK_DEFAULT_QUEUE = "service"
 CELERY_TASK_ROUTES = {
@@ -166,6 +157,33 @@ CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 ASSISTANT_TURN_DEADLINE_SECONDS = 60
 ASSISTANT_TIMEOUT_NOTICE_SECONDS = 5
 ASSISTANT_MAX_CORRECTIONS = 2
+
+# Как часто сторож ищет просроченные ходы. Уведомление клиенту обязано уйти не
+# позднее 5 с после срабатывания лимита (ТЗ 3.4.2), поэтому проход идёт заметно
+# чаще: между «срок вышел» и «сторож это заметил» и так есть целый интервал.
+ASSISTANT_WATCHDOG_INTERVAL_SECONDS = 2
+
+CELERY_BEAT_SCHEDULE = {
+    "sweep-assistant-deadlines": {
+        "task": "axon.workers.watchdog.sweep_deadlines",
+        "schedule": ASSISTANT_WATCHDOG_INTERVAL_SECONDS,
+        # Сторож идёт обслуживающим пулом, а не пулом ходов: иначе он занимал бы
+        # слот, предназначенный для ответа клиенту (ADR-0001).
+        "options": {"queue": "service"},
+    },
+}
+
+# ──────────────────────────── Поставщик модели ────────────────────────────
+#
+# Замена поставщика — значение настройки, а не правка кода (ТЗ 3.2.2, ADR-0003).
+# По умолчанию стоит заглушка: случайный запуск без явной настройки не должен
+# ни стоить денег, ни ходить в сеть. Зачётные прогоны включают поставщика явно.
+AXON_LLM_PROVIDER = env("AXON_LLM_PROVIDER", "fake")
+
+# Ключ поставщика живёт только в окружении сервера: ни в профиле, ни в базе, ни
+# в журнале его нет (АИ-2, К-1.3).
+AXON_GEMINI_API_KEY = env("AXON_GEMINI_API_KEY", "")
+AXON_GEMINI_MODEL = env("AXON_GEMINI_MODEL", "gemini-2.0-flash")
 
 # ─────────────────────────── API ───────────────────────────
 

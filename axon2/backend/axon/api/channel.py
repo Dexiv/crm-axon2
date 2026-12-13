@@ -103,6 +103,11 @@ def _fact_for_both(record: EventLog) -> dict[str, Any]:
     return {}
 
 
+def _turn_for_staff(record: EventLog) -> dict[str, Any]:
+    """Сотруднику — идентификатор хода: по нему он найдёт след и проверки."""
+    return {"turn_id": record.payload.get("turn_id")}
+
+
 # Событие → (что получает клиент, что получает сотрудник). `None` означает «не
 # получает». Имя события наружу берётся из `НАРУЖУ`, чтобы внутренние названия
 # событий журнала не становились частью контракта канала.
@@ -122,6 +127,12 @@ def _fact_for_both(record: EventLog) -> dict[str, Any]:
     # продолжается. Факт перехвата он узнает из `dialog.handoff`, если тот был.
     "dialog.taken": (None, _only_staff),
     "dialog.released": (None, _only_staff),
+    # Клиент получает сам факт: «ответ готовится» и «ответ задерживается».
+    # Идентификатор хода ему не нужен и не положен — это внутренняя величина
+    # (К-4.1, таблица аудитории). Без события о задержке молчание системы
+    # выглядит для человека так же, как её поломка.
+    "assistant.working": (_fact_for_both, _turn_for_staff),
+    "assistant.timeout": (_fact_for_both, _turn_for_staff),
     "dialog.handoff": (_handoff_for_client, _handoff_for_staff),
     "dialog.closed": (_fact_for_both, _fact_for_both),
 }

@@ -50,6 +50,11 @@ class ProfileSnapshot:
     timezone: str
     locale: str
     pricing_mode: str
+    #: Как организация называется для клиента. Нужно системной инструкции
+    #: ассистента: обращение от безымянной организации выглядит подделкой.
+    company_name: str = ""
+    #: Пожелание к стилю ответов из профиля (К-1, `assistant.style_hint`).
+    style_hint: str = ""
     services: tuple[Service, ...] = ()
     fallback_prices: dict[str, Money] = field(default_factory=dict)
 
@@ -137,9 +142,14 @@ def snapshot_of(version) -> ProfileSnapshot:
         if isinstance(у, dict) and isinstance(у.get("code"), str)
     )
 
+    компания = payload.get("company") or {}
+    ассистент = payload.get("assistant") or {}
+
     return ProfileSnapshot(
         version_id=str(version.id),
         number=version.number,
+        company_name=str(компания.get("legal_name") or meta.get("name") or ""),
+        style_hint=str(ассистент.get("style_hint") or ""),
         currency=str(meta.get("currency", "")),
         money_scale=шкала,
         timezone=str(meta.get("timezone", "UTC")),

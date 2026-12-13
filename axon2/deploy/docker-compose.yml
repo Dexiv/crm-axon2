@@ -137,6 +137,26 @@ services:
           cpus: "0.6"
           memory: 1g
 
+  beat:
+    # Расписание сторожевой задачи (ADR-0001). Отдельной службой, потому что
+    # планировщик обязан быть ровно один: два планировщика дали бы два прохода
+    # сторожа на каждый интервал, то есть двойную работу на пустом месте.
+    image: axon2-backend:local
+    command: ["celery", "-A", "config", "beat", "--loglevel=info"]
+    environment:
+      <<: *env-app
+    volumes:
+      - ../backend:/app
+    depends_on:
+      backend:
+        condition: service_started
+    profiles: ["workers"]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.2"
+          memory: 256m
+
   worker_service:
     image: axon2-backend:local
     command: ["celery", "-A", "config", "worker", "-Q", "service", "-c", "1", "--loglevel=info"]

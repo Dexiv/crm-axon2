@@ -28,6 +28,9 @@ from rest_framework.views import APIView
 
 from axon.api import channel
 from axon.api.views import ByPolicy
+# Постановка хода в очередь. Модуль нарочно не знает ни оркестратора, ни
+# поставщика модели: путь от обработчика запроса до модели запрещён (АИ-3).
+from axon.assistant.services import enqueue_turn
 from axon.clients.models import (
     COOKIE_NAME,
     SESSION_LIFETIME,
@@ -209,14 +212,42 @@ class ChatMessagesView(APIView):
         )
 
     def post(self, request):
+        """Принять сообщение клиента и поставить ход ассистента в очередь (К-4).
+
+        Обработчик **не вызывает модель** и не вправе её вызвать: он записывает
+        сообщение и ставит задачу. Это критерий 60.7 и инвариант АИ-3, и держится
+        он не обещанием, а контрактом зависимостей — от этого модуля до поставщика
+        модели нет пути даже косвенного.
+
+        Ответ `202`, а не `201`: сообщение принято, ответ на него будет позже и
+        придёт каналом. Номер хода возвращается, чтобы интерфейс мог показать
+        индикацию ожидания и связать с ней пришедшее уведомление.
+        """
         session = _session_or_401(request)
         text = _text(request)
         dialog = Dialog.load(session.dialog_id)
         message_id = dialog.receive_message(text=text, actor={"kind": "client"})
         dialog.commit()
         session.touch()
+
+        ход = None
+        if not dialog.led_by_human:
+            # Диалог ведёт сотрудник — ассистент молчит (К-5 п. 3). Ход не
+            # ставится вовсе: поставить и отбросить значило бы занять слот
+            # очереди ради заведомо отброшенного результата.
+            ход = enqueue_turn(
+                dialog_id=session.dialog_id,
+                inbound_message_id=message_id,
+                profile_version_id=dialog.profile_version_id,
+            )
+
         return Response(
-            {"message_id": str(message_id), "version": dialog.version}, status=201
+            {
+                "message_id": str(message_id),
+                "turn_id": str(ход.id) if ход is not None else None,
+                "version": dialog.version,
+            },
+            status=202,
         )
 
 
