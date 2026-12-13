@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from axon.providers import testkit
 from axon.providers.fake.testkit import запрос, запрос_с_инструментом
 from axon.providers.gemini.provider import GeminiProvider
-from axon.providers.gemini.transport import TransportTimeout, TransportUnreachable
+from axon.providers.http import TransportTimeout, TransportUnreachable
 
 ИНСТРУМЕНТ = "search_offers"
 

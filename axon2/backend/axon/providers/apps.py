@@ -16,7 +16,9 @@ class ProvidersConfig(AppConfig):
         """
         from axon.providers.fake.provider import FakeProvider
         from axon.providers.gemini.provider import GeminiProvider
+        from axon.providers.openrouter.provider import OpenRouterProvider
         from axon.providers.registry import registry
 
         registry.register(FakeProvider)
         registry.register(GeminiProvider)
+        registry.register(OpenRouterProvider)

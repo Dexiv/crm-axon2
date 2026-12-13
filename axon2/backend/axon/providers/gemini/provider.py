@@ -31,11 +31,12 @@ import time
 from typing import Any
 
 from axon.providers import errors
-from axon.providers.gemini.transport import (
+from axon.providers.http import (
     Transport,
     TransportTimeout,
     TransportUnreachable,
     UrllibTransport,
+    код_отказа,
 )
 from axon.core.ports.llm_provider import (
     ChatMessage,
@@ -149,7 +150,7 @@ class GeminiProvider(LlmProvider):
             )
 
         задержка = _мс(начало)
-        отказ = _код_по_состоянию(код)
+        отказ = код_отказа(код)
         if отказ is not None:
             logger.warning(
                 "Поставщик %s ответил %s: %s", self.name, код, тело[:200]
@@ -397,25 +398,6 @@ def _текст_частей(кандидат: dict[str, Any]) -> str | None:
 
 def _мс(начало: float) -> int:
     return int((time.monotonic() - начало) * 1000)
-
-
-def _код_по_состоянию(код: int) -> str | None:
-    """Код отказа по состоянию HTTP. `None` — ответ получен."""
-    if 200 <= код < 300:
-        return None
-    if код == 429:
-        return errors.MODEL_RATE_LIMIT
-    if код in (401, 403):
-        return errors.MODEL_AUTH
-    if код == 404:
-        # Модели с таким именем у поставщика нет. Чинится настройкой, а не
-        # повтором и не правкой разбора.
-        return errors.MODEL_NOT_FOUND
-    if 500 <= код < 600:
-        return errors.MODEL_SERVER_ERROR
-    # Прочие четырёхсотые — несогласие поставщика с самим запросом: повтор его
-    # не исправит, и это именно расхождение формата, а не неполадка.
-    return errors.MODEL_BAD_RESPONSE
 
 
 def _расход(документ: dict[str, Any]) -> Usage | None:

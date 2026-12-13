@@ -212,6 +212,11 @@ AXON_GEMINI_MODEL = env("AXON_GEMINI_MODEL", "gemini-3.8-flash")
 # выходные токены (замер 14.12.2026 — журнал Р-41).
 AXON_GEMINI_THINKING_BUDGET = env("AXON_GEMINI_THINKING_BUDGET", "")
 
+# Второй внешний поставщик (ADR-0003). Нужен не для запаса, а как доказательство
+# заменяемости: одна реализация плюс наша же заглушка её не доказывают.
+AXON_OPENROUTER_API_KEY = env("AXON_OPENROUTER_API_KEY", "")
+AXON_OPENROUTER_MODEL = env("AXON_OPENROUTER_MODEL", "")
+
 # ─────────────────────────── API ───────────────────────────
 
 REST_FRAMEWORK = {
