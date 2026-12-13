@@ -174,3 +174,11 @@ select { font: inherit; padding: 8px; min-height: 44px; width: 100%;
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: var(--отступ) 0; }
 .actions .button--quiet { border-color: var(--граница); }
+
+/* Строка состояния хода ассистента (К-4.1). Приглушена нарочно: это не
+   сообщение собеседника, а сведение о том, что происходит. */
+.chat__status {
+  margin: 0.5rem 0 0;
+  color: #4a5568;
+  font-size: 0.9rem;
+}

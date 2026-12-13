@@ -110,6 +110,11 @@ function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   );
 }
 
+// Как часто обновляется список диалогов. Пять секунд — не про скорость, а про
+// цену: канал открытого диалога доставляет сообщения мгновенно, а списку
+// достаточно заметить новый диалог за несколько секунд.
+const ИНТЕРВАЛ_СПИСКА_МС = 5000;
+
 function Dialogs({ me }: { me: Me }) {
   const [список, setСписок] = useState<DialogListItem[]>([]);
   const [открыт, setОткрыт] = useState<string | null>(null);
@@ -129,6 +134,32 @@ function Dialogs({ me }: { me: Me }) {
   }, []);
 
   useEffect(обновить, [обновить]);
+
+  // Список обновляется сам: новый диалог и новое сообщение обязаны появляться
+  // без перезагрузки страницы.
+  //
+  // Опрос, а не подписка, и это осознанный выбор. Канал (ADR-0002) устроен
+  // по диалогу: подписаться на него можно, только открыв диалог. Чтобы список
+  // обновлялся подпиской, понадобился бы отдельный канал на всю организацию —
+  // новый маршрут, своя таблица аудитории и свои права. Сам канал при этом
+  // внутри тоже опрашивает журнал раз в секунду, так что разница только в том,
+  // кто опрашивает. Для списка это несколько запросов в минуту на вкладку.
+  //
+  // Если вкладка не на виду, опрос прекращается: обновлять список, которого
+  // никто не видит, — это нагрузка на базу ради ничего.
+  useEffect(() => {
+    const тикать = () => {
+      if (document.visibilityState === "visible") обновить();
+    };
+    const таймер = window.setInterval(тикать, ИНТЕРВАЛ_СПИСКА_МС);
+    // Возврат на вкладку обновляет список сразу: ждать целый интервал после
+    // переключения окна человек не должен.
+    document.addEventListener("visibilitychange", тикать);
+    return () => {
+      window.clearInterval(таймер);
+      document.removeEventListener("visibilitychange", тикать);
+    };
+  }, [обновить]);
 
   return (
     <>
@@ -211,15 +242,32 @@ function DialogCard({ id, me, onChange }: DialogCardProps) {
     })();
   }, [id]);
 
+  // Ассистент готовит ответ. Сотруднику это говорится так же, как клиенту:
+  // иначе он начнёт отвечать поверх ассистента, и в диалоге окажутся два
+  // голоса сразу (К-4.1).
+  const [ожидание, setОжидание] = useState(false);
+
   const принять = useCallback(
     (событие: { name: string; data: unknown }) => {
+      if (событие.name === "assistant.working") {
+        setОжидание(true);
+        return;
+      }
+      if (событие.name === "assistant.timeout") {
+        setОжидание(false);
+        return;
+      }
       if (событие.name === "message.created") {
         const сообщение = событие.data as Message;
+        setОжидание(false);
         setMessages((было) =>
           было.some((м) => м.version === сообщение.version)
             ? было
             : [...было, сообщение],
         );
+        // Список тоже обязан показать свежее время и предпросмотр: сотрудник
+        // смотрит на него чаще, чем на открытую карточку.
+        onChange();
         return;
       }
       if (событие.name === "dialog.taken" || событие.name === "dialog.released") {
@@ -316,6 +364,12 @@ function DialogCard({ id, me, onChange }: DialogCardProps) {
       )}
 
       <MessageList messages={messages} self="staff" empty="Сообщений пока нет." />
+
+      {ожидание && (
+        <p className="chat__status" role="status" aria-live="polite">
+          Ассистент готовит ответ…
+        </p>
+      )}
 
       <form className="card__form" onSubmit={(e) => void отправить(e)}>
         <label htmlFor="staff-text">Ответ клиенту</label>

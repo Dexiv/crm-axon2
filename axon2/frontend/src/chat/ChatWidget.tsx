@@ -22,6 +22,9 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<ApiError | null>(null);
   const [sending, setSending] = useState(false);
+  // Что показывать вместо ответа, пока его нет: `working` — ассистент готовит,
+  // `timeout` — не успел, диалог уходит сотруднику (К-4.1, ТЗ 3.4.2).
+  const [ожидание, setОжидание] = useState<"нет" | "working" | "timeout">("нет");
   const поле = useRef<HTMLTextAreaElement>(null);
 
   // Страница открыта без ключа виджета — это не сбой сервера, а неправильно
@@ -49,8 +52,21 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
   }, [widgetKey, ключаНет]);
 
   const принять = useCallback((событие: { name: string; data: unknown }) => {
+    if (событие.name === "assistant.working") {
+      setОжидание("working");
+      return;
+    }
+    if (событие.name === "assistant.timeout") {
+      // Ответ не успел. Клиенту говорится именно это, без внутренних
+      // подробностей: кода причины и номера хода он не получает (К-4.1).
+      setОжидание("timeout");
+      return;
+    }
     if (событие.name !== "message.created") return;
     const сообщение = событие.data as Message;
+    // Ответ пришёл — ожидание снимается. Снимает его только ответ ассистента:
+    // собственное сообщение клиента ожидание не заканчивает.
+    if (сообщение.author !== "client") setОжидание("нет");
     setMessages((было) =>
       было.some((м) => м.version === сообщение.version)
         ? было
@@ -119,6 +135,17 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
         self="client"
         empty="Напишите первым — вам ответят здесь же."
       />
+
+      {ожидание !== "нет" && (
+        // Строка состояния, а не сообщение: в ленту она не попадает и в
+        // переписке не сохраняется. `aria-live="polite"` объявляет её
+        // программе чтения с экрана, не перебивая набор текста.
+        <p className="chat__status" role="status" aria-live="polite">
+          {ожидание === "working"
+            ? "Ассистент готовит ответ…"
+            : "Ответ задерживается. Подключаем сотрудника."}
+        </p>
+      )}
 
       <form className="chat__form" onSubmit={(e) => void отправить(e)}>
         <label className="chat__label" htmlFor="chat-text">

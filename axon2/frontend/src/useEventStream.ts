@@ -24,6 +24,10 @@ export type StreamState = "connecting" | "open" | "closed";
 // пропущено больше суток, и состояние надо перечитать целиком.
 const ИМЕНА = [
   "message.created",
+  // События хода ассистента (К-4.1). Без них страница не знает, что ответ
+  // готовится, и молчание системы выглядит для человека так же, как поломка.
+  "assistant.working",
+  "assistant.timeout",
   "dialog.handoff",
   "dialog.closed",
   "dialog.taken",
