@@ -26,7 +26,10 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import NotAuthenticated, ValidationError
 from rest_framework.response import Response
+from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
+
+from axon.api.renderers import EventStreamRenderer
 
 from axon.api import channel
 from axon.api.views import ByPolicy
@@ -409,6 +412,11 @@ class ChatStreamView(APIView):
 
     authentication_classes: list = []
     permission_classes = [ByPolicy]
+    # Браузер открывает канал через `EventSource`, а тот шлёт
+    # `Accept: text/event-stream`. Без этого отображения подбор по заголовку
+    # отвечал `406` ещё до метода — канал не открывался (журнал Р-65).
+    # JSON первым: `Accept: */*` обязан получать json, иначе ломается К-10.
+    renderer_classes = [JSONRenderer, EventStreamRenderer]
 
     def get(self, request):
         session = _session_or_401(request)

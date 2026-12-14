@@ -120,4 +120,56 @@ describe("Ожидание ответа в чате", () => {
     expect(await screen.findByText("И ещё вопрос")).toBeInTheDocument();
     expect(screen.getByText(/Ассистент готовит ответ/)).toBeInTheDocument();
   });
+
+  test("два сообщения подряд без номера показываются оба", async () => {
+    // Найдено прокликиванием живым браузером 14.12.2026 (журнал Р-66).
+    //
+    // Канал присылал сообщение без поля `version`, а страница отсеивала
+    // повторы сравнением по нему. У первого сообщения номер был `undefined`,
+    // у второго — тоже, и второе считалось повтором первого. Веб-чат показывал
+    // первую реплику и молчал на все следующие, включая ответ ассистента.
+    //
+    // Проверки этого не ловили: здешние заглушки присылали номер, которого
+    // настоящий сервер не слал. Поэтому проверка нарочно шлёт события без
+    // номера — в том виде, в каком они приходили на самом деле.
+    render(<ChatWidget widgetKey="w1" />);
+    await waitFor(() => {
+      expect(слушатели["message.created"]).toBeDefined();
+    });
+
+    прислать("message.created", {
+      author: "client",
+      text: "Нужен люкс на четверых",
+      at: "2026-12-14T10:00:00+00:00",
+    });
+    прислать("message.created", {
+      author: "assistant",
+      text: "Проверяю наличие",
+      at: "2026-12-14T10:00:01+00:00",
+    });
+
+    expect(await screen.findByText("Нужен люкс на четверых")).toBeInTheDocument();
+    expect(await screen.findByText("Проверяю наличие")).toBeInTheDocument();
+  });
+
+  test("повтор одного и того же номера вторым сообщением не становится", async () => {
+    // Обратная сторона предыдущей проверки: догон по `Last-Event-ID` может
+    // прислать уже показанное, и дважды оно появляться не должно.
+    render(<ChatWidget widgetKey="w1" />);
+    await waitFor(() => {
+      expect(слушатели["message.created"]).toBeDefined();
+    });
+
+    const сообщение = {
+      message_id: "m9",
+      version: 7,
+      author: "assistant" as const,
+      text: "Один и тот же ответ",
+      at: "2026-12-14T10:00:02+00:00",
+    };
+    прислать("message.created", сообщение);
+    прислать("message.created", сообщение);
+
+    expect(await screen.findAllByText("Один и тот же ответ")).toHaveLength(1);
+  });
 });

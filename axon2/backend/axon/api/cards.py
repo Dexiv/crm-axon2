@@ -35,7 +35,10 @@ from typing import Any, ClassVar
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
+
+from axon.api.renderers import EventStreamRenderer
 
 from axon.api import channel, policy
 from axon.core.dialog.aggregate import Dialog
@@ -288,6 +291,9 @@ class DialogStreamView(AggregateCardView):
     """Канал событий диалога для рабочего места (ADR-0002)."""
 
     aggregate_class = Dialog
+    # См. пояснение в `ChatStreamView`: без отображения потока браузер получает
+    # `406` и лента рабочего места не обновляется (журнал Р-65).
+    renderer_classes = [JSONRenderer, EventStreamRenderer]
 
     def get(self, request, aggregate_id: uuid.UUID):
         # Проверка до создания потока: внутри тела отказ превратился бы в обрыв
