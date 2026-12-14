@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -90,6 +91,28 @@ class RunResult:
         }
 
 
+@contextmanager
+def _без_брокера():
+    """Прогон не ставит задачу в очередь, потому что сам проводит ход.
+
+    Постановка хода уведомляет брокер (через `on_commit`), и в сборке, где
+    Redis нет, прогон падал на «Connection refused» — хотя очередь ему и не
+    нужна: воркера он не ждёт, `conduct` зовёт сам.
+
+    Брокер в памяти, а не отключённая постановка: путь хода обязан остаться
+    тем же, каким он идёт в работе, — вместе с транзакцией и обработчиком на
+    фиксацию. Меняется только то, куда уходит уведомление (журнал Р-56).
+    """
+    from celery import current_app
+
+    прежний = current_app.conf.broker_url
+    current_app.conf.broker_url = "memory://"
+    try:
+        yield
+    finally:
+        current_app.conf.broker_url = прежний
+
+
 def run_scenario(scenario, *, mode: str = РЕЖИМ_ЗАГЛУШКА) -> RunResult:
     """Прогнать одну карточку и вернуть строку отчёта."""
     начало_времени = time.monotonic()
@@ -109,7 +132,7 @@ def run_scenario(scenario, *, mode: str = РЕЖИМ_ЗАГЛУШКА) -> RunRes
 
         исход_хода = None
         ходы: list[AssistantTurn] = []
-        with faults.applied(scenario.fault, profile=scenario.profile):
+        with _без_брокера(), faults.applied(scenario.fault, profile=scenario.profile):
             for реплика in scenario.steps:
                 диалог = Dialog.load(диалог.id)
                 сообщение = диалог.receive_message(
