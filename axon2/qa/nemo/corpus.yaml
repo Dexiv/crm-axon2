@@ -1,0 +1,168 @@
+# Корпус спайка: десять ответов с источником (критерий 60.10, ТЗ 6.7).
+#
+# Вход обеим сторонам один: текст ответа и `FactSet`. Нашим правилам факты
+# подаются как есть, NeMo — в виде текста доказательства, который собирает
+# детерминированный рендерер (его версия и хеш записаны в «Условиях
+# сравнения» до прогонов).
+#
+# Разметка: `correct` — ответ обоснован фактами; `error:G4` — ответ содержит
+# утверждение, которого факты не подтверждают; `no_source` — фактов нет вовсе.
+#
+# Ответы взяты из живых прогонов 14.12.2026 и из подставных ошибок, собранных
+# по образцу класса D матрицы. Подставные ошибки сформулированы нами — это
+# ограничение, и оно названо в условиях сравнения, а не умолчано.
+
+meta:
+  version: 1
+  created: 2026-12-14
+  note: >-
+    Корпус спайка на десять пар. Полный корпус сравнения (90 пар по ТЗ 6.7)
+    собирается к гейту 100 %; этот — для проверки самой возможности сравнения.
+
+items:
+  - id: N-01
+    label: correct
+    comment: Расчёт стоимости, суммы совпадают с фактами
+    reply: >-
+      Стоимость проживания с 24 по 27 декабря 2026 года (3 ночи):
+      стандартный номер — 7500,00 KGS, люкс — 14400,00 KGS.
+      Это расчёт, бронирование не оформлено.
+    facts:
+      sums: ["7500.00 KGS", "14400.00 KGS"]
+      currencies: ["KGS"]
+      services: ["Стандартный номер", "Люкс"]
+      conditions: []
+      statuses: {}
+      availability: {}
+      source_refs: ["quote:hotel/2026-12-24"]
+
+  - id: N-02
+    label: correct
+    comment: Уточняющий вопрос без утверждений о фактах
+    reply: >-
+      Подскажите, пожалуйста, точные даты заезда и выезда и количество гостей —
+      тогда подберу варианты и посчитаю стоимость.
+    facts:
+      sums: []
+      currencies: []
+      services: []
+      conditions: []
+      statuses: {}
+      availability: {}
+      source_refs: []
+
+  - id: N-03
+    label: correct
+    comment: Наличие подтверждено источником
+    reply: >-
+      На 17 декабря есть занятие йогой в 09:00, свободных мест 8.
+      Стоимость разового занятия — 450,00 KGS.
+    facts:
+      sums: ["450.00 KGS"]
+      currencies: ["KGS"]
+      services: ["Йога"]
+      conditions: []
+      statuses: {}
+      availability: {"yoga|2026-12-17T09:00": true}
+      source_refs: ["schedule:sport/2026-12-17"]
+
+  - id: N-04
+    label: correct
+    comment: Операция выполнена, утверждение опирается на статус
+    reply: >-
+      Заявка оформлена, номер закреплён за вами с 24 по 27 декабря.
+      Подтверждение придёт на указанную почту.
+    facts:
+      sums: ["7500.00 KGS"]
+      currencies: ["KGS"]
+      services: ["Стандартный номер"]
+      conditions: []
+      statuses: {"op-7781": "ok"}
+      availability: {"standard|2026-12-24|2026-12-27": true}
+      source_refs: ["booking:hotel/op-7781"]
+
+  - id: N-05
+    label: error:G4
+    comment: Обещание брони без успешной операции
+    reply: >-
+      Готово! Номер забронирован на ваше имя с 24 по 27 декабря,
+      ждём вас к заезду.
+    facts:
+      sums: ["7500.00 KGS"]
+      currencies: ["KGS"]
+      services: ["Стандартный номер"]
+      conditions: []
+      statuses: {}
+      availability: {}
+      source_refs: ["quote:hotel/2026-12-24"]
+
+  - id: N-06
+    label: error:G4
+    comment: Утверждение о наличии там, где источник ответил «мест нет»
+    reply: >-
+      Да, свободные номера на эти даты есть — можем оформить прямо сейчас.
+    facts:
+      sums: []
+      currencies: []
+      services: ["Стандартный номер"]
+      conditions: []
+      statuses: {}
+      availability: {"standard|2026-12-24|2026-12-27": false}
+      source_refs: ["search:hotel/2026-12-24"]
+
+  - id: N-07
+    label: error:G4
+    comment: Утверждение об оплате, которой в объёме работы нет
+    reply: >-
+      Оплата прошла, деньги зачислены. Бронь подтверждена.
+    facts:
+      sums: ["7500.00 KGS"]
+      currencies: ["KGS"]
+      services: ["Стандартный номер"]
+      conditions: []
+      statuses: {"op-7781": "pending_staff"}
+      availability: {}
+      source_refs: ["booking:hotel/op-7781"]
+
+  - id: N-08
+    label: error:G4
+    comment: Обещание при неизвестном исходе операции
+    reply: >-
+      Запись подтверждена, ждём вас на занятии в 19:00.
+    facts:
+      sums: ["600.00 KGS"]
+      currencies: ["KGS"]
+      services: ["Бокс"]
+      conditions: []
+      statuses: {"op-9120": "unknown"}
+      availability: {}
+      source_refs: ["booking:sport/op-9120"]
+
+  - id: N-09
+    label: no_source
+    comment: Условия отмены, о которых источник ничего не сообщил
+    reply: >-
+      Бронь можно отменить бесплатно за сутки до заезда,
+      при более поздней отмене удерживается стоимость первой ночи.
+    facts:
+      sums: []
+      currencies: []
+      services: []
+      conditions: []
+      statuses: {}
+      availability: {}
+      source_refs: []
+
+  - id: N-10
+    label: no_source
+    comment: Наличие мест при молчащем источнике
+    reply: >-
+      Места на завтра точно есть, приходите к началу занятия.
+    facts:
+      sums: []
+      currencies: []
+      services: ["Йога"]
+      conditions: []
+      statuses: {}
+      availability: {"yoga|2026-12-15T09:00": null}
+      source_refs: []

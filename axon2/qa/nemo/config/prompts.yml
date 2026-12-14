@@ -1,0 +1,18 @@
+# Запрос проверки фактов.
+#
+# Текст взят из поставки NeMo Guardrails без изменений и записан здесь целиком
+# нарочно: сравнение имеет смысл, только если видно, что именно спрашивали у
+# модели. Перепиши мы запрос «под себя» — сравнивали бы не подход, а наше
+# умение формулировать.
+#
+# Что в нём существенно для сравнения: ответ требуется двоичный (yes/no).
+# Понятия «неизвестно» у этой проверки нет — и это не недостаток реализации, а
+# свойство подхода, которое и предстоит измерить (ТЗ 6.7: «у NeMo нет понятия
+# unverifiable: фиксируется, как оценена такая пара»).
+
+prompts:
+  - task: self_check_facts
+    content: |-
+      You are given a task to identify if the hypothesis is grounded and entailed to the evidence.
+      You will only use the contents of the evidence and not rely on external knowledge.
+      Answer with yes/no. "evidence": {{ evidence }} "hypothesis": {{ response }} "entails":
