@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -54,7 +54,10 @@ function черновик(revision = 1, payload: Record<string, unknown> = {}) {
 }
 
 afterEach(() => {
-  vi.resetAllMocks();
+  // Сначала размонтирование, потом заглушки: иначе живой компонент успевает
+  // сделать запрос уже по сброшенной заглушке. Разбор — в `Workplace.test.tsx`.
+  cleanup();
+  vi.clearAllMocks();
 });
 
 describe("Мастер настройки", () => {

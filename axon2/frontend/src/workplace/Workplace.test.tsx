@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { Me } from "../api";
 import { Workplace } from "./Workplace";
@@ -16,11 +16,24 @@ vi.mock("../api", async () => {
   const настоящий = await vi.importActual<typeof import("../api")>("../api");
   return {
     ...настоящий,
+    // Реализации заданы здесь, а не только в тестах: список диалогов
+    // обновляется по таймеру, и его запрос может прийтись на промежуток между
+    // тестами. Функция без реализации возвращает `undefined`, и вызов
+    // `.then` на нём валит прогон (см. afterEach ниже).
     api: {
-      me: vi.fn(),
-      logout: vi.fn(),
-      dialogs: vi.fn().mockResolvedValue({ results: [] }),
-      requests: vi.fn().mockResolvedValue({ results: [] }),
+      me: vi.fn().mockResolvedValue({
+        id: "u0",
+        email: "nikto@axon.local",
+        role: "staff",
+        organization: "o1",
+      }),
+      logout: vi.fn().mockResolvedValue(undefined),
+      dialogs: vi
+        .fn()
+        .mockResolvedValue({ results: [], next: null, previous: null }),
+      requests: vi
+        .fn()
+        .mockResolvedValue({ results: [], next: null, previous: null }),
     },
   };
 });
@@ -31,16 +44,23 @@ function кто(role: Me["role"]): Me {
   return { id: "u1", email: "kto@axon.local", role, organization: "o1" };
 }
 
-beforeEach(() => {
-  // Списки отвечают пустотой: проверяется навигация, а не содержимое разделов.
-  // Заданы здесь, а не в фабрике мока: `resetAllMocks` стирает и реализации,
-  // и тогда второй тест получает `undefined` вместо промиса.
-  vi.mocked(api.dialogs).mockResolvedValue({ results: [], next: null, previous: null });
-  vi.mocked(api.requests).mockResolvedValue({ results: [], next: null, previous: null });
-});
-
 afterEach(() => {
-  vi.resetAllMocks();
+  // Порядок двух строк существенный, и он — причина нестабильности, которую
+  // сборка ловила раз в три прогона, а локальный запуск почти никогда.
+  //
+  // Список диалогов обновляется по таймеру (`setInterval` в `Dialogs`), а
+  // `afterEach` библиотеки отрисовки, который размонтирует компонент, вызывается
+  // ПОСЛЕ нашего: хуки идут в обратном порядке регистрации. Значит между
+  // сбросом заглушек и размонтированием компонент ещё жив и продолжает
+  // запрашивать список. `resetAllMocks` стирал реализации, запрос получал
+  // `undefined`, и `.then` на нём валил тест — тот, который к этому моменту уже
+  // прошёл.
+  //
+  // Поэтому: сначала размонтировать, потом трогать заглушки. И не
+  // `resetAllMocks`, а `clearAllMocks` — он очищает историю вызовов, оставляя
+  // реализации на месте.
+  cleanup();
+  vi.clearAllMocks();
 });
 
 describe("Рабочее место", () => {

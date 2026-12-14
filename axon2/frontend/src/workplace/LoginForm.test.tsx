@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import axe from "axe-core";
@@ -25,7 +25,10 @@ const { api } = await import("../api");
 const вход = vi.mocked(api.login);
 
 afterEach(() => {
-  vi.resetAllMocks();
+  // Сначала размонтирование, потом заглушки: иначе живой компонент успевает
+  // сделать запрос уже по сброшенной заглушке. Разбор — в `Workplace.test.tsx`.
+  cleanup();
+  vi.clearAllMocks();
 });
 
 describe("Форма входа", () => {
