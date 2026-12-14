@@ -103,7 +103,12 @@ def organization_scope(organization_id: str) -> Iterator[None]:
     Вход в организацию внутри `system_scope()` разрешён и сужает выборку до неё —
     так работает сторожевая задача очереди (ADR-0001), обходящая организации по одной.
     """
-    if organization_id is None:
+    if organization_id is None or str(organization_id).strip() == "":
+        # Пустая строка — это не «организация по умолчанию», а забытый аргумент:
+        # так выглядит задача очереди, поставленная кодом, который не передал
+        # организацию. Без этой проверки пустое значение доходило до выборки и
+        # падало там разбором UUID — то есть ошибкой о форме идентификатора
+        # вместо ошибки о пропущенном контексте (найдено набором ISO-17).
         raise ValueError("organization_scope требует идентификатор организации")
     organization_id = str(organization_id)
     current = _current_organization_id.get()

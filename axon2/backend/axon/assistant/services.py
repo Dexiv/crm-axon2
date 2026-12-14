@@ -114,7 +114,20 @@ def claim_turn(turn_id: uuid.UUID | str) -> AssistantTurn:
     один ход, дали бы клиенту два ответа.
     """
     with transaction.atomic():
-        ход = AssistantTurn.objects.select_for_update().get(pk=turn_id)
+        try:
+            ход = AssistantTurn.objects.select_for_update().get(pk=turn_id)
+        except AssistantTurn.DoesNotExist as отказ:
+            # Хода нет в этой организации. Причины две и обе штатные: задача
+            # пережила ход (очередь доставляет и после чистки) либо организация
+            # в задаче не та. Для воркера это «нечего исполнять», а не сбой:
+            # необработанное исключение здесь означало бы трейсбек в журнале на
+            # каждую потерянную задачу и повтор без шанса на успех (ISO-17).
+            #
+            # Сообщение не различает «нет вовсе» и «есть у соседа» намеренно:
+            # различие само по себе было бы ответом на вопрос о чужих данных.
+            raise TurnNotRunnable(
+                f"Ход {turn_id} не найден в этой организации"
+            ) from отказ
         if ход.state != AssistantTurn.State.QUEUED:
             raise TurnNotRunnable(
                 f"Ход {ход.id} в состоянии {ход.state}: повторное исполнение "
