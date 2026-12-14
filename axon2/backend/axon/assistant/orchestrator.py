@@ -162,6 +162,9 @@ def conduct(
     этапы = Stages()
     исход = TurnOutcome(state=AssistantTurn.State.FAILED)
     отчёт: Report | None = None
+    # Объявлена до `try`: след пишется в `finally`, в том числе когда ход упал
+    # до создания сессии, — и тогда журнал вызовов пуст, а не недоступен.
+    сессия: ToolSession | None = None
 
     try:
         with этапы.step(STAGE_CONTEXT):
@@ -283,7 +286,7 @@ def conduct(
         исход = _передать(ход, REASON_PROVIDER, error_code="E_INTERNAL")
         отчёт = None
     finally:
-        _записать_след(ход, этапы, поставщик, исход, отчёт)
+        _записать_след(ход, этапы, поставщик, исход, отчёт, сессия)
 
     return исход
 
@@ -665,6 +668,7 @@ def _записать_след(
     поставщик: LlmProvider,
     исход: TurnOutcome,
     отчёт: Report | None = None,
+    сессия: ToolSession | None = None,
 ) -> None:
     """След хода: времена этапов и исход (К-9).
 
@@ -678,6 +682,7 @@ def _записать_след(
                 "profile_version_id": ход.profile_version_id,
                 "model": поставщик.model,
                 "stages": этапы.items,
+                "tool_calls": сессия.journal if сессия is not None else [],
                 "verification": _свод_проверки(отчёт, ход),
                 "handoff_reason": исход.handoff_reason,
                 "total_latency_ms": этапы.total_ms,
