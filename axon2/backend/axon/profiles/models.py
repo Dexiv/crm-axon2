@@ -173,6 +173,86 @@ class ProfileVersion(TenantModel):
         return f"Версия профиля №{self.number} ({self.get_status_display()})"
 
 
+class SandboxSnapshot(TenantModel):
+    """Снимок черновика для проверки в тестовом чате (К-2 п. 6, ADR-0025).
+
+    Зачем отдельная таблица, а не версия со статусом «пробная». Номер версии
+    сквозной и обязательный, поэтому пробные снимки сдвигали бы нумерацию
+    рабочих версий: история показывала бы «версия 1, версия 4, версия 9», и
+    администратор не понимал бы, куда делись остальные.
+
+    Зачем снимок, а не сам черновик. Разговор обязан доигрываться по той
+    настройке, при которой начался (АИ-6). Правка черновика в соседней вкладке
+    не должна менять смысл уже идущей проверки — иначе администратор смотрит
+    на ответ, собранный наполовину по старым, наполовину по новым правилам.
+
+    Поэтому снимок **неизменяем**, как и версия, и защищён так же: запрет в
+    коде, триггер в базе, права роли.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    schema_version = models.CharField(max_length=16)
+    payload = models.JSONField(decoder=DecimalJSONDecoder)
+    checksum = models.CharField(max_length=64)
+
+    # Черновик, с которого снят снимок. Нужен интерфейсу: по нему он понимает,
+    # что проверяется именно текущая правка, а не вчерашняя. Ссылка не
+    # защищающая: черновик меняется и может быть опубликован, снимок при этом
+    # остаётся прежним.
+    draft = models.ForeignKey(
+        "profiles.ProfileDraft",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    draft_revision = models.PositiveIntegerField(default=0)
+
+    created_by = models.ForeignKey(
+        "organizations.User",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    # Срок годности. Снимок — копия черновика на момент «посмотреть», и хранить
+    # их вечно незачем: администратор правит черновик десятки раз. Просроченный
+    # снимок не даёт начать новый разговор; начатый доигрывается по нему же.
+    expires_at = models.DateTimeField()
+
+    class Meta(TenantModel.Meta):
+        db_table = "sandbox_snapshots"
+        ordering = ["-created_at"]
+        constraints = [*TenantModel.Meta.constraints]
+        indexes = [
+            models.Index(
+                fields=["organization", "-created_at"],
+                name="sandbox_org_created_idx",
+            ),
+        ]
+
+    # Неизменяемость: та же, что у версии профиля, и по той же причине.
+    _НЕИЗМЕНЯЕМЫЕ = ("payload", "checksum", "schema_version")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            изменяемые = kwargs.get("update_fields") or ()
+            запрещённые = set(изменяемые) & set(self._НЕИЗМЕНЯЕМЫЕ)
+            if not изменяемые or запрещённые:
+                raise NotImplementedError(
+                    "Снимок черновика неизменяем (ADR-0025): разговор песочницы "
+                    "доигрывается по тому снимку, при котором начался. Новое "
+                    "содержание — это новый снимок."
+                )
+        return super().save(*args, **kwargs)
+
+    def __str__(self) -> str:
+        return f"Снимок черновика {self.id} до {self.expires_at:%Y-%m-%d %H:%M}"
+
+
 class AdapterBinding(TenantModel):
     """Привязка организации к предметному адаптеру и его настройкам (К-3).
 

@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 
+from datetime import timedelta
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -43,7 +45,12 @@ from axon.core.profile.schema_builder import SCHEMA_VERSION
 from axon.core.profile.validator import Violation
 from axon.core.tenancy import require_current_organization_id
 from axon.organizations.models import Organization
-from axon.profiles.models import ProfileDraft, ProfileVersion
+from axon.profiles.models import ProfileDraft, ProfileVersion, SandboxSnapshot
+
+
+#: Сколько живёт снимок черновика (ADR-0025). Сутки — потому что снимок это
+#: копия черновика на момент «посмотреть», и назавтра она уже не про то.
+СРОК_СНИМКА_ЧАСОВ = 24
 
 
 class DraftConflict(RuntimeError):
@@ -496,3 +503,79 @@ def _строки(узел, путь: str):
             yield from _строки(значение, f"{путь}[{место}]")
     elif isinstance(узел, str):
         yield путь, узел
+
+
+# ─────────────────────────── песочница (ADR-0025) ───────────────────────────
+
+
+class SandboxUnavailable(RuntimeError):
+    """Проверять нечего: черновика нет, либо снимок просрочен.
+
+    Отдельное исключение, потому что действие человека в этих случаях разное:
+    нет черновика — соберите настройку; просрочен снимок — начните проверку
+    заново. Один общий отказ отправил бы его искать не там.
+    """
+
+
+def snapshot_draft(*, user=None, ttl_hours: int | None = None) -> SandboxSnapshot:
+    """Снять снимок текущего черновика для проверки в тестовом чате.
+
+    Снимок, а не сам черновик: разговор обязан доигрываться по той настройке,
+    при которой начался (АИ-6). Правка черновика в соседней вкладке не должна
+    менять смысл уже идущей проверки — иначе администратор смотрит на ответ,
+    собранный наполовину по старым правилам, наполовину по новым.
+
+    Публикуемость **не проверяется**: проверять черновик в песочнице и нужно
+    затем, чтобы увидеть, что получилось, — в том числе когда он ещё не годен к
+    публикации. Отказ здесь означал бы «сначала доделайте, потом посмотрите».
+    """
+    require_current_organization_id()
+
+    черновик = current_draft()
+    if черновик is None:
+        raise SandboxUnavailable(
+            "У организации нет черновика профиля: собирать проверку не из чего"
+        )
+
+    часов = ttl_hours if ttl_hours is not None else СРОК_СНИМКА_ЧАСОВ
+    return SandboxSnapshot.objects.create(
+        schema_version=SCHEMA_VERSION,
+        payload=черновик.payload,
+        checksum=checksum(черновик.payload),
+        draft=черновик,
+        draft_revision=черновик.revision,
+        created_by=user,
+        expires_at=timezone.now() + timedelta(hours=часов),
+    )
+
+
+def live_snapshot(snapshot_id) -> SandboxSnapshot:
+    """Найти снимок, по которому ещё можно начать разговор.
+
+    Просроченный снимок начать разговор не даёт, но **уже начатый разговор
+    доигрывается** по нему же: срок закрывает начало, а не продолжение (АИ-6).
+    Разделение намеренное — иначе проверка обрывалась бы на полуслове ровно в
+    тот момент, когда администратор смотрит на ответ.
+    """
+    require_current_organization_id()
+    снимок = SandboxSnapshot.objects.filter(pk=snapshot_id).first()
+    if снимок is None:
+        raise SandboxUnavailable("Снимок черновика не найден в этой организации")
+    if снимок.expires_at <= timezone.now():
+        raise SandboxUnavailable(
+            "Срок снимка черновика истёк: начните проверку заново"
+        )
+    return снимок
+
+
+def purge_expired_snapshots(*, now=None) -> int:
+    """Убрать просроченные снимки. Возвращает число удалённых.
+
+    Уборка нужна потому, что снимков много: администратор правит черновик
+    десятки раз, и каждый просмотр оставляет копию документа. Диалоги песочницы
+    при этом остаются в журнале событий — исчезает лишь возможность начать по
+    снимку новый разговор.
+    """
+    момент = now or timezone.now()
+    удалено, _ = SandboxSnapshot.objects.filter(expires_at__lte=момент).delete()
+    return удалено

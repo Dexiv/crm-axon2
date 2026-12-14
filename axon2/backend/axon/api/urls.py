@@ -51,6 +51,28 @@ urlpatterns = [
     ),
     # Веб-чат клиента (К-12). Идентификатор диалога в адресах отсутствует
     # намеренно: он берётся из сессии, поэтому подменять нечего.
+    path("profile/schema", profiles.ProfileSchemaView.as_view(), name="profile-schema"),
+    path("profile/draft", profiles.ProfileDraftView.as_view(), name="profile-draft"),
+    path(
+        "profile/validate", profiles.ProfileValidateView.as_view(), name="profile-validate"
+    ),
+    path(
+        "profile/preview", profiles.ProfilePreviewView.as_view(), name="profile-preview"
+    ),
+    path(
+        "profile/publish", profiles.ProfilePublishView.as_view(), name="profile-publish"
+    ),
+    path(
+        "profile/versions",
+        profiles.ProfileVersionListView.as_view(),
+        name="profile-versions",
+    ),
+    path(
+        "profile/rollback", profiles.ProfileRollbackView.as_view(), name="profile-rollback"
+    ),
+    path(
+        "profile/sandbox", profiles.ProfileSandboxView.as_view(), name="profile-sandbox"
+    ),
     path("profile/export", profiles.ProfileExportView.as_view(), name="profile-export"),
     path("profile/import", profiles.ProfileImportView.as_view(), name="profile-import"),
     path("chat/session", chat.ChatSessionView.as_view(), name="chat-session"),

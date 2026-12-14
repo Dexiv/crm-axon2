@@ -34,6 +34,40 @@ logger = logging.getLogger(__name__)
 # Соответствие исключений кодам К-10. Порядок ключей на поведение не влияет:
 # тип ищется обходом по MRO (см. `_resolve`), поэтому наследник всегда побеждает
 # родителя независимо от места в словаре.
+class ProfileNotPublishable(drf.APIException):
+    """Профиль не годен к публикации (К-2 п. 5, критерий 60.2).
+
+    Отдельное исключение, а не `ValidationError`, потому что мастер поступает с
+    ним иначе: показывает список мест и переводит фокус на первое. Для этого ему
+    нужен путь к каждому полю, а не одно общее сообщение.
+
+    Статус `409`, а не `400`: с запросом всё в порядке, не в порядке состояние
+    черновика — и исправляется оно не повтором запроса, а правкой настройки.
+
+    Живёт здесь, рядом с таблицей кодов, а не в обработчике маршрута: иначе
+    таблица импортировала бы представление, а представление — таблицу.
+    """
+
+    status_code = 409
+    default_code = "E_PROFILE_NOT_PUBLISHABLE"
+
+    def __init__(self, violations) -> None:
+        self.violations = list(violations)
+        super().__init__(
+            {
+                "violations": [
+                    {
+                        "code": н.code,
+                        "path": н.path,
+                        "message": н.message,
+                        "class": н.klass,
+                    }
+                    for н in self.violations
+                ]
+            }
+        )
+
+
 CODES: dict[type, tuple[str, int]] = {
     Http404: ("E_NOT_FOUND", 404),
     PermissionDenied: ("E_FORBIDDEN", 403),
@@ -46,6 +80,10 @@ CODES: dict[type, tuple[str, int]] = {
     # К-10, что и у остальных отказов: без неё ответ собирал общий обработчик DRF.
     drf.MethodNotAllowed: ("E_VALIDATION", 405),
     drf.Throttled: ("E_LIMIT_EXCEEDED", 429),
+    # Профиль не годен к публикации (К-2 п. 5). Без этой строки отказ выходил
+    # бы общей ошибкой проверки, и мастер не нашёл бы, что подсветить:
+    # `E_VALIDATION` не несёт ни класса запрета, ни пути к полю.
+    ProfileNotPublishable: ("E_PROFILE_NOT_PUBLISHABLE", 409),
     DjangoValidation: ("E_VALIDATION", 400),
     # Наследует DjangoValidation, но наружу обязан выглядеть как «не найдено»:
     # иначе чужой объект отличим от несуществующего (К-10, ADR-0021).
@@ -72,6 +110,12 @@ HUMAN = {
     "E_VALIDATION": "Проверьте правильность заполнения",
     "E_LIMIT_EXCEEDED": "Превышен допустимый предел",
     "E_INTERNAL": "Внутренняя ошибка. Обратитесь к администратору",
+    # Профиль не годен к публикации (К-2 п. 5). Отдельный код, а не
+    # `E_VALIDATION`, потому что мастер поступает с ним иначе: он подсвечивает
+    # каждое названное место и переводит на первое фокус (критерий 60.2).
+    "E_PROFILE_NOT_PUBLISHABLE": (
+        "Профиль нельзя опубликовать: исправьте перечисленные места"
+    ),
 }
 
 
@@ -159,6 +203,22 @@ def _field_for(exc) -> str | None:
 
 
 def _details_for(exc) -> dict:
+    if isinstance(exc, ProfileNotPublishable):
+        # Список мест — это и есть подробность отказа: по нему мастер
+        # подсвечивает поля и переводит фокус на первое (критерий 60.2).
+        # Без этой ветки подробность терялась бы, и отказ нёс бы одно общее
+        # сообщение.
+        return {
+            "violations": [
+                {
+                    "code": н.code,
+                    "path": н.path,
+                    "message": н.message,
+                    "class": н.klass,
+                }
+                for н in exc.violations
+            ]
+        }
     if isinstance(exc, drf.ValidationError) and isinstance(exc.detail, dict):
         return {str(k): v for k, v in exc.detail.items()}
     return {}

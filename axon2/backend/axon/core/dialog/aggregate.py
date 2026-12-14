@@ -41,6 +41,8 @@ class Dialog(Aggregate):
     def _init_state(self) -> None:
         self.client_id: str | None = None
         self.profile_version_id: str | None = None
+        # Пробный разговор по снимку черновика (К-2 п. 6, ADR-0025).
+        self.is_sandbox: bool = False
         self.channel: str | None = None
         self.assigned_to_human: str | None = None
         self.handoff_reason: str | None = None
@@ -60,6 +62,7 @@ class Dialog(Aggregate):
         profile_version_id: str,
         channel: str,
         actor: dict[str, Any] | None = None,
+        is_sandbox: bool = False,
     ) -> None:
         if self.exists:
             raise DomainError("Диалог уже открыт")
@@ -78,6 +81,12 @@ class Dialog(Aggregate):
                 "client_id": str(client_id),
                 "profile_version_id": str(profile_version_id),
                 "channel": channel,
+                # Признак песочницы пишется в событие явным полем, а не
+                # выводится из того, куда указывает ссылка (ADR-0025). Вывод
+                # означал бы, что отчётность, чтобы отделить пробные разговоры
+                # от настоящих, обязана при каждом чтении заглядывать в таблицу
+                # снимков.
+                "is_sandbox": bool(is_sandbox),
             },
             actor=actor or {"kind": "client"},
         )
@@ -232,6 +241,9 @@ class Dialog(Aggregate):
         self.client_id = payload["client_id"]
         self.profile_version_id = payload["profile_version_id"]
         self.channel = payload["channel"]
+        # `get`, а не `[]`: события, записанные до появления песочницы, этого
+        # поля не имеют, а журнал неизменяем — дописать их нельзя и не нужно.
+        self.is_sandbox = bool(payload.get("is_sandbox", False))
 
     def _apply_message_received(self, payload: dict[str, Any]) -> None:
         self.message_count += 1

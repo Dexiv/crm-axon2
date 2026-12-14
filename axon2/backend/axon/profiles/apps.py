@@ -25,7 +25,7 @@ class ProfilesConfig(AppConfig):
         """
         from axon.core.references import register
         from axon.core.tenancy import get_current_organization_id
-        from axon.profiles.models import ProfileVersion
+        from axon.profiles.models import ProfileVersion, SandboxSnapshot
 
         def profile_version_in_current_organization(value: str) -> bool:
             organization_id = get_current_organization_id()
@@ -33,7 +33,16 @@ class ProfilesConfig(AppConfig):
                 # Вне контекста организации сверять не с чем: у ссылки
                 # организация одна, а системный контекст означает «поверх всех».
                 return False
-            return ProfileVersion.objects.filter(
+            # Ссылка указывает либо на опубликованную версию, либо на снимок
+            # черновика для песочницы (ADR-0025). Диалог ссылается на оба одним
+            # и тем же полем: второе поле означало бы, что каждый читатель
+            # диалога обязан знать про оба и выбирать нужное, а читателей у
+            # него много.
+            if ProfileVersion.objects.filter(
+                pk=value, organization_id=organization_id
+            ).exists():
+                return True
+            return SandboxSnapshot.objects.filter(
                 pk=value, organization_id=organization_id
             ).exists()
 

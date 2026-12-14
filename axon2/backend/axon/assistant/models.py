@@ -58,9 +58,20 @@ class AssistantTurn(TenantModel):
     dialog_id = models.UUIDField()
     inbound_message_id = models.UUIDField()
 
-    profile_version = models.ForeignKey(
-        "profiles.ProfileVersion", on_delete=models.PROTECT, related_name="+"
-    )
+    #: Настройка, по которой идёт ход: опубликованная версия либо снимок
+    #: черновика в песочнице (ADR-0025).
+    #:
+    #: Поле — идентификатор, а не внешний ключ, и это **вынужденно**. Ключ может
+    #: указывать только на одну таблицу, а источников настройки два, и диалог
+    #: песочницы ссылается на снимок. Ключ на таблицу версий означал бы, что
+    #: проверить черновик нельзя в принципе — ход по нему не записывается.
+    #:
+    #: Чем целостность держится вместо ключа: ссылка сверяется с организацией
+    #: при постановке хода (`ensure_belongs`, ISO-06), а разыменование живёт в
+    #: единственной функции `read_profile`, которая отказывает, если настройки
+    #: нет ни среди версий, ни среди снимков. Цена названа честно: пропавшую
+    #: настройку теперь ловит код, а не база.
+    profile_version_id = models.UUIDField()
 
     state = models.CharField(max_length=16, choices=State.choices, default=State.QUEUED)
 
@@ -199,9 +210,9 @@ class TurnTrace(TenantModel):
     turn = models.OneToOneField(
         AssistantTurn, on_delete=models.PROTECT, related_name="trace"
     )
-    profile_version = models.ForeignKey(
-        "profiles.ProfileVersion", on_delete=models.PROTECT, related_name="+"
-    )
+    #: Та же ссылка, что у хода, и по той же причине идентификатором, а не
+    #: ключом (ADR-0025).
+    profile_version_id = models.UUIDField()
     model = models.CharField(max_length=64, blank=True, default="")
 
     #: `[{name, started_at, finished_at}]` в порядке исполнения.

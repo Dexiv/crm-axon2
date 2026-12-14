@@ -124,7 +124,13 @@ class DialogListView(ListAPIView):
     permission_classes = [ByPolicy]
 
     def get_queryset(self):
-        queryset = DialogListItem.objects.exclude(last_message_at=None)
+        # Пробные разговоры администратора из списка исключены (К-2 п. 6,
+        # ADR-0025): сотрудник разбирает обращения клиентов, а проверка
+        # черновика — не обращение. Попади она в список, сотрудник пошёл бы
+        # отвечать на разговор, который никто не вёл.
+        queryset = DialogListItem.objects.exclude(last_message_at=None).exclude(
+            is_sandbox=True
+        )
 
         if self.request.query_params.get("free") == "1":
             # Очередь без сотрудника — то, что разбирают в первую очередь.

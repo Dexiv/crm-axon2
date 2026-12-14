@@ -94,6 +94,29 @@ ROUTES: dict[str, Policy] = {
     # вообще: выгрузка — полная настройка организации (услуги, собираемые у
     # клиента поля, сценарий ассистента). Для конкурента это готовая копия, и
     # сотруднику, которому открыт список заявок, она не нужна (EXP-07).
+    # Мастер настройки целиком — администратору. Сотрудник работает по
+    # настройке, а не настраивает: право менять сценарий ассистента и список
+    # собираемых у клиента полей — это право менять работу всей организации.
+    "profile-schema": Policy(
+        roles=frozenset({ADMIN}), why="правила формы мастера настройки"
+    ),
+    "profile-draft": Policy(roles=frozenset({ADMIN}), why="черновик настройки"),
+    "profile-validate": Policy(
+        roles=frozenset({ADMIN}), why="сухая проверка черновика, ничего не пишет"
+    ),
+    "profile-preview": Policy(
+        roles=frozenset({ADMIN}), why="предпросмотр черновика, ничего не пишет"
+    ),
+    "profile-publish": Policy(
+        roles=frozenset({ADMIN}), why="публикация меняет работу организации"
+    ),
+    "profile-versions": Policy(roles=frozenset({ADMIN}), why="история настройки"),
+    "profile-rollback": Policy(
+        roles=frozenset({ADMIN}), why="откат меняет работу организации"
+    ),
+    "profile-sandbox": Policy(
+        roles=frozenset({ADMIN}), why="проверка черновика в тестовом чате"
+    ),
     "profile-export": Policy(
         roles=frozenset({ADMIN}), why="полная настройка организации в одном файле"
     ),

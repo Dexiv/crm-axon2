@@ -125,6 +125,7 @@ def _dialog_opened(record: EventLog) -> None:
             "client_id": payload.get("client_id"),
             "profile_version_id": payload.get("profile_version_id"),
             "channel": payload.get("channel") or "",
+            "is_sandbox": bool(payload.get("is_sandbox", False)),
             "created_at": record.occurred_at,
             "updated_at": record.occurred_at,
             "source_version": record.version,

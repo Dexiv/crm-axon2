@@ -47,6 +47,7 @@ from axon.core.events.aggregate import DomainError
 from axon.core.events.models import current_version, load as load_events
 from axon.core.tenancy import organization_scope, system_scope
 from axon.organizations.models import Organization
+from axon.profiles import services as profile_services
 # Версия профиля для нового диалога. Имя при импорте изменено нарочно: в этом
 # модуле уже есть `current_version` журнала событий, и две разные «текущие
 # версии» в одном файле — заготовка для подстановки одной вместо другой.
@@ -142,8 +143,20 @@ class ChatSessionView(APIView):
                 organization.id,
             )
 
+        # Проверка черновика в песочнице (К-2 п. 6, ADR-0025): разговор идёт не
+        # по опубликованной версии, а по снимку черновика. Путь при этом тот же,
+        # что у клиентов, — отдельного чата для песочницы нет нарочно:
+        # проверять надо то, по чему пойдут люди, а не его копию.
+        снимок_id = (request.data or {}).get("sandbox_snapshot_id")
+        if снимок_id is not None and not isinstance(снимок_id, str):
+            raise ValidationError(
+                {"sandbox_snapshot_id": "Ожидается идентификатор снимка строкой"}
+            )
+
         token = new_token()
         with organization_scope(str(organization.id)):
+            if снимок_id:
+                return self._песочница(request, organization, снимок_id, token)
             версия = current_profile_version()
             if версия is None:
                 # Диалог закрепляется за версией профиля (К-2 п. 4) и
@@ -188,6 +201,63 @@ class ChatSessionView(APIView):
             httponly=True,
             # На учебном стенде соединение без шифрования, и cookie с признаком
             # Secure браузер бы не отдал. В рабочей сборке признак обязателен.
+            secure=not settings.DEBUG,
+            samesite="Lax",
+        )
+        return ответ
+
+    # ─────────────────────── песочница (ADR-0025) ───────────────────────
+
+    def _песочница(self, request, organization, снимок_id: str, token: str):
+        """Открыть пробный разговор по снимку черновика.
+
+        Сессия заводится обычная, клиентская: ход ассистента идёт тем же путём,
+        каким пойдёт у людей. Отличий ровно два — диалог ссылается на снимок, а
+        не на версию, и помечен `is_sandbox`.
+
+        Права здесь не проверяются **ролью**, и это не упущение: маршрут
+        открытия чата анонимный по устройству (К-12), роли у посетителя нет
+        вовсе. Снимок защищает другое: он существует только в своей организации
+        (его создаёт администратор через свой маршрут), а идентификатор снимка
+        не угадывается.
+        """
+        try:
+            снимок = profile_services.live_snapshot(снимок_id)
+        except profile_services.SandboxUnavailable as отказ:
+            raise DomainError(str(отказ)) from отказ
+
+        with transaction.atomic():
+            client = Client.objects.create(full_name=ANONYMOUS_NAME)
+            dialog = Dialog.new()
+            dialog.open(
+                client_id=client.id,
+                profile_version_id=снимок.id,
+                channel="web",
+                actor={"kind": "client"},
+                is_sandbox=True,
+            )
+            dialog.commit()
+            session = ClientSession.objects.create(
+                client=client,
+                dialog_id=dialog.id,
+                token_hash=token_hash(token),
+                expires_at=timezone.now() + SESSION_LIFETIME,
+            )
+
+        ответ = Response(
+            {
+                "dialog_id": str(session.dialog_id),
+                "version": dialog.version,
+                "sandbox": True,
+                "expires_at": снимок.expires_at.isoformat(timespec="seconds"),
+            },
+            status=201,
+        )
+        ответ.set_cookie(
+            COOKIE_NAME,
+            token,
+            max_age=int(SESSION_LIFETIME.total_seconds()),
+            httponly=True,
             secure=not settings.DEBUG,
             samesite="Lax",
         )

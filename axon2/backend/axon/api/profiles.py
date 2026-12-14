@@ -28,7 +28,10 @@ from axon.core.events.aggregate import DomainError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from axon.api.errors import ProfileNotPublishable
 from axon.api.views import ByPolicy
+from axon.core.profile.preview import build_preview
+from axon.core.profile.publishable import check_publishable
 from axon.profiles import services
 
 #: Сколько знаков принимается в загружаемом документе.
@@ -216,3 +219,258 @@ def _без_бесконечностей(узел: Any) -> Any:
         for значение in узел:
             _без_бесконечностей(значение)
     return узел
+
+
+# ─────────────────────────── мастер настройки ───────────────────────────
+
+
+class ProfileSchemaView(APIView):
+    """Схема профиля: единственный источник правил формы (К-1, ADR-0019).
+
+    Мастер строит формы по ней, а не по своей копии. Вторая копия на фронтенде
+    означала бы, что правила расходятся молча: сервер отвергает то, что форма
+    приняла, и человек видит отказ там, где всё заполнил верно.
+    """
+
+    permission_classes = [ByPolicy]
+
+    def get(self, request):
+        from axon.core.profile.schema_builder import build
+
+        ответ = Response(build())
+        # Схема меняется только с кодом, поэтому её можно держать в кэше
+        # браузера: мастер запрашивает её на каждом открытии.
+        ответ["Cache-Control"] = "private, max-age=300"
+        return ответ
+
+
+class ProfileDraftView(APIView):
+    """Черновик профиля: чтение и сохранение (ТЗ 3.1.3).
+
+    Сохранение **не требует полноты**: мастер идёт по шагам, и отказ сохранить
+    на третьем шаге из шести означал бы потерю введённого. Полнота проверяется
+    при публикации, а до неё — предпросмотром, по просьбе человека.
+    """
+
+    permission_classes = [ByPolicy]
+
+    def get(self, request):
+        черновик = services.current_draft()
+        if черновик is None:
+            # Пустой ответ, а не `404`: «черновика ещё нет» — это обычное
+            # начало работы, а не ошибка. Мастер на `404` показал бы страницу
+            # ошибки вместо первого шага.
+            return Response({"draft": None})
+        return Response(_черновик(черновик))
+
+    def put(self, request):
+        документ = request.data.get("payload")
+        if not isinstance(документ, dict):
+            raise ValidationError({"payload": "Ожидался объект JSON с документом"})
+
+        правка = _номер_правки(request)
+        try:
+            черновик = services.save_draft(
+                документ, user=request.user, expected_revision=правка
+            )
+        except services.DraftConflict as отказ:
+            # Чужая правка. Затереть её значило бы потерять работу человека,
+            # который сейчас сидит в соседней вкладке.
+            raise DomainError(str(отказ)) from отказ
+        return Response(_черновик(черновик))
+
+
+class ProfileValidateView(APIView):
+    """Сухая проверка черновика: нарушения без записи.
+
+    Отдельный маршрут, а не ответ публикации, потому что спрашивают их в разное
+    время: нарушения нужны по ходу работы, а публикация — один раз в конце.
+    """
+
+    permission_classes = [ByPolicy]
+
+    def post(self, request):
+        документ = request.data.get("payload")
+        if документ is None:
+            черновик = services.current_draft()
+            if черновик is None:
+                raise DomainError("У организации нет черновика профиля")
+            документ = черновик.payload
+        if not isinstance(документ, dict):
+            raise ValidationError({"payload": "Ожидался объект JSON с документом"})
+
+        нарушения = check_publishable(документ, services.default_catalog())
+        return Response(
+            {
+                "publishable": not нарушения,
+                "violations": [_нарушение(н) for н in нарушения],
+            }
+        )
+
+
+class ProfilePreviewView(APIView):
+    """Предпросмотр: что получится, если опубликовать (R3-60-05).
+
+    Ничего не пишет. Проверка, оставляющая следы, перестаёт быть проверкой — её
+    начинают бояться, а пугливый администратор настройку не проверяет вовсе.
+    """
+
+    permission_classes = [ByPolicy]
+
+    def post(self, request):
+        документ = request.data.get("payload")
+        if документ is None:
+            черновик = services.current_draft()
+            if черновик is None:
+                raise DomainError("У организации нет черновика профиля")
+            документ = черновик.payload
+        if not isinstance(документ, dict):
+            raise ValidationError({"payload": "Ожидался объект JSON с документом"})
+
+        адаптер = документ.get("adapter") or {}
+        каталог = services.default_catalog()
+        возможности = каталог.capabilities(
+            str(адаптер.get("name") or ""),
+            str(адаптер.get("version") or ""),
+        )
+        нарушения = check_publishable(документ, каталог)
+        return Response(
+            {
+                "preview": build_preview(документ, capabilities=возможности).as_dict(),
+                "publishable": not нарушения,
+                "violations": [_нарушение(н) for н in нарушения],
+            }
+        )
+
+
+class ProfilePublishView(APIView):
+    """Публикация черновика новой версией (К-2 п. 2)."""
+
+    permission_classes = [ByPolicy]
+
+    def post(self, request):
+        черновик = services.current_draft()
+        if черновик is None:
+            raise DomainError("У организации нет черновика профиля: публиковать нечего")
+
+        примечание = str(request.data.get("note") or "")
+        try:
+            версия = services.publish(
+                черновик.payload,
+                catalog=services.default_catalog(),
+                user=request.user,
+                note=примечание,
+            )
+        except services.NotPublishable as отказ:
+            # Причины публикации — не общая ошибка валидации, а список мест,
+            # каждое со ссылкой на поле: мастер подсвечивает их и переводит
+            # фокус (критерий 60.2). Поэтому код отдельный, а не `E_VALIDATION`.
+            raise ProfileNotPublishable(отказ.violations) from отказ
+        return Response(_версия(версия), status=status.HTTP_201_CREATED)
+
+
+class ProfileVersionListView(APIView):
+    """История версий профиля (экран S11)."""
+
+    permission_classes = [ByPolicy]
+
+    def get(self, request):
+        from axon.profiles.models import ProfileVersion
+
+        версии = ProfileVersion.objects.order_by("-number")[:ПРЕДЕЛ_ИСТОРИИ]
+        return Response({"items": [_версия(в) for в in версии]})
+
+
+class ProfileRollbackView(APIView):
+    """Откат к прежней версии: публикация новой с её содержанием (К-2 п. 3)."""
+
+    permission_classes = [ByPolicy]
+
+    def post(self, request):
+        номер = request.data.get("number")
+        try:
+            номер = int(номер)
+        except (TypeError, ValueError) as отказ:
+            raise ValidationError({"number": "Ожидается номер версии, целое"}) from отказ
+
+        try:
+            версия = services.rollback_to(
+                номер, catalog=services.default_catalog(), user=request.user
+            )
+        except services.VersionNotFound as отказ:
+            raise NotFound(str(отказ)) from отказ
+        except services.NotPublishable as отказ:
+            # Версия могла стать непубликуемой: адаптер исчез, и работать по ней
+            # больше нельзя. Это отказ с причиной, а не тихая порча.
+            raise ProfileNotPublishable(отказ.violations) from отказ
+        return Response(_версия(версия), status=status.HTTP_201_CREATED)
+
+
+class ProfileSandboxView(APIView):
+    """Песочница: снимок черновика для тестового чата (К-2 п. 6, ADR-0025).
+
+    Возвращает ссылку на снимок и ключ виджета организации. Разговор дальше
+    идёт обычным чатом, но по снимку: отдельного чата для песочницы нет
+    нарочно — проверять надо тот же путь, по которому пойдут клиенты.
+    """
+
+    permission_classes = [ByPolicy]
+
+    def post(self, request):
+        try:
+            снимок = services.snapshot_draft(user=request.user)
+        except services.SandboxUnavailable as отказ:
+            raise DomainError(str(отказ)) from отказ
+        return Response(
+            {
+                "snapshot_id": str(снимок.id),
+                "draft_revision": снимок.draft_revision,
+                "expires_at": снимок.expires_at.isoformat(timespec="seconds"),
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+
+# ─────────────────────────── представление данных ───────────────────────────
+
+
+#: Сколько версий отдаётся в истории. Больше на экран всё равно не помещается, а
+#: вся история организации может быть длинной.
+ПРЕДЕЛ_ИСТОРИИ = 50
+
+
+def _черновик(черновик) -> dict:
+    return {
+        "draft": {
+            "id": str(черновик.id),
+            "revision": черновик.revision,
+            "payload": черновик.payload,
+            "updated_at": черновик.updated_at.isoformat(timespec="seconds"),
+        }
+    }
+
+
+def _версия(версия) -> dict:
+    return {
+        "id": str(версия.id),
+        "number": версия.number,
+        "status": версия.status,
+        "checksum": версия.checksum,
+        "note": версия.note,
+        "created_at": версия.created_at.isoformat(timespec="seconds"),
+    }
+
+
+def _нарушение(нарушение) -> dict:
+    """Нарушение в виде, пригодном для подсветки поля в мастере.
+
+    Путь отдаётся как есть: по нему интерфейс находит контрол и переводит на
+    него фокус (критерий 60.2). Склей мы путь с текстом — мастер показал бы
+    сообщение, но не нашёл бы, что подсветить.
+    """
+    return {
+        "code": нарушение.code,
+        "path": нарушение.path,
+        "message": нарушение.message,
+        "class": нарушение.klass,
+    }

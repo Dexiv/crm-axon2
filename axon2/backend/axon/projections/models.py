@@ -89,6 +89,11 @@ class DialogListItem(TenantModel):
     profile_version_id = models.UUIDField(null=True, blank=True)
     channel = models.CharField(max_length=32, blank=True)
 
+    # Пробный разговор администратора по снимку черновика (К-2 п. 6, ADR-0025).
+    # В списке рабочего места и в отчётности такие диалоги не участвуют: это не
+    # обращения клиентов, и считать их означало бы мерить не работу, а отладку.
+    is_sandbox = models.BooleanField(default=False)
+
     assigned_to_human = models.UUIDField(null=True, blank=True)
     handoff_reason = models.CharField(max_length=32, blank=True)
     closed = models.BooleanField(default=False)

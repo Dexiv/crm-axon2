@@ -123,7 +123,13 @@ def _шкала(значение) -> int:
 
 
 def snapshot_of(version) -> ProfileSnapshot:
-    """Собрать выжимку из строки версии профиля."""
+    """Собрать выжимку из строки версии профиля либо снимка черновика.
+
+    Номер есть только у версии: у снимка черновика его нет и быть не должно —
+    он не участвует в нумерации (ADR-0025). Вместо номера у снимка ноль, и это
+    видно в ссылке на запасную цену (`profile:fallback@v0`): по ней сразу
+    понятно, что расчёт сделан в песочнице.
+    """
     payload = version.payload or {}
     meta = payload.get("meta") or {}
     цены = payload.get("pricing") or {}
@@ -168,7 +174,7 @@ def snapshot_of(version) -> ProfileSnapshot:
 
     return ProfileSnapshot(
         version_id=str(version.id),
-        number=version.number,
+        number=getattr(version, "number", 0) or 0,
         company_name=str(компания.get("legal_name") or meta.get("name") or ""),
         style_hint=str(ассистент.get("style_hint") or ""),
         adapter_name=str(адаптер.get("name") or ""),
@@ -199,19 +205,35 @@ def snapshot_of(version) -> ProfileSnapshot:
 
 
 def read_profile(version_id: str) -> ProfileSnapshot:
-    """Прочитать снимок версии профиля текущей организации.
+    """Прочитать снимок настройки текущей организации по ссылке диалога.
 
-    Выборка идёт менеджером с подстановкой тенанта, поэтому версия профиля
-    чужой организации неотличима от несуществующей (АИ-10): адаптер, которому
+    Выборка идёт менеджером с подстановкой тенанта, поэтому настройка чужой
+    организации неотличима от несуществующей (АИ-10): адаптер, которому
     подсунули чужой идентификатор, получит отказ, а не чужие настройки.
+
+    Ссылка указывает на одно из двух: на опубликованную версию либо на снимок
+    черновика для песочницы (ADR-0025). Разыменование обоих живёт здесь, в
+    единственном месте, и это главное свойство решения: все читают настройку
+    через эту функцию, поэтому ни один читатель не обязан знать про два вида
+    источника. Забытая ветка в любом из них дала бы не отказ, а работу «как
+    будто профиля нет».
     """
-    from axon.profiles.models import ProfileVersion
+    from axon.profiles.models import ProfileVersion, SandboxSnapshot
 
     версия = ProfileVersion.objects.filter(pk=version_id).first()
-    if версия is None:
-        raise AdapterError(
-            errors.PROFILE_UNAVAILABLE,
-            f"Версия профиля {version_id} недоступна в этой организации: "
-            f"работать по ней нельзя (АИ-6)",
-        )
-    return snapshot_of(версия)
+    if версия is not None:
+        return snapshot_of(версия)
+
+    снимок = SandboxSnapshot.objects.filter(pk=version_id).first()
+    if снимок is not None:
+        # Срок годности здесь не проверяется нарочно: начатый разговор
+        # доигрывается по своему снимку, даже если снимок просрочился на
+        # середине (АИ-6). Срок закрывает начало нового разговора, а не
+        # продолжение идущего.
+        return snapshot_of(снимок)
+
+    raise AdapterError(
+        errors.PROFILE_UNAVAILABLE,
+        f"Настройка {version_id} недоступна в этой организации: "
+        f"работать по ней нельзя (АИ-6)",
+    )
