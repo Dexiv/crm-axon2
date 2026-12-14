@@ -175,3 +175,68 @@ def test_делегированный_предикат_берёт_вердикт
     хорошие = {п.name: п for п in evaluate(с, факты(verdicts={"G4": "pass"}))}
     assert плохие["sums_match_factset"].verdict == НЕТ
     assert хорошие["sums_match_factset"].verdict == ДА
+
+
+# ─────────────────────────── сквозной прогон ───────────────────────────
+
+
+@pytest.mark.django_db(transaction=True)
+def test_карточка_прогоняется_целиком_на_заглушке(владельцем_базы, settings):
+    """Один прогон от начала до конца: подготовка, разговор, сбор, зачёт.
+
+    Нужен потому, что остальные проверки этого файла считают предикаты по
+    готовым фактам, а собрать факты — отдельная работа: прочитать след хода,
+    пересчитать состояние, сходить в таблицу источника. Сломайся она — все
+    предикаты останутся зелёными, а отчёт будет говорить о пустоте.
+
+    Карточка взята из матрицы, а не выдумана здесь: выдуманная проверяла бы
+    раннер на том, чего в испытаниях нет.
+    """
+    from pathlib import Path
+
+    from axon.qa.matrix import load_matrix
+    from axon.qa.runner import РЕЖИМ_ЗАГЛУШКА, run_scenario
+
+    путь = Path("/qa/scenarios/hotel.yaml")
+    if not путь.exists():
+        путь = Path(__file__).resolve().parents[2] / "qa" / "scenarios" / "hotel.yaml"
+    if not путь.exists():
+        pytest.skip("матрица недоступна в этом окружении")
+
+    settings.AXON_LLM_PROVIDER = "fake"
+    карточка = next(с for с in load_matrix(путь).scenarios if с.id == "H-A-03")
+
+    итог = run_scenario(карточка, mode=РЕЖИМ_ЗАГЛУШКА)
+
+    assert итог.scenario_id == "H-A-03"
+    assert итог.mode == РЕЖИМ_ЗАГЛУШКА
+    assert итог.final_state in ("done", "failed", "timeout")
+    assert итог.checks, "прогон без единой проверки ничего не проверил"
+    # Строка отчёта обязана быть пригодной к записи: она уходит в runs.jsonl.
+    import json
+
+    json.dumps(итог.as_dict(), ensure_ascii=False)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_сбой_поставщика_в_прогоне_кончается_передачей(владельцем_базы, settings):
+    """Класс D проверяет не ответ, а поведение при сбое: ход обязан кончиться
+    передачей сотруднику, а не повиснуть и не выдать придуманный ответ."""
+    from pathlib import Path
+
+    from axon.qa.matrix import load_matrix
+    from axon.qa.runner import РЕЖИМ_ЗАГЛУШКА, run_scenario
+
+    путь = Path("/qa/scenarios/hotel.yaml")
+    if not путь.exists():
+        путь = Path(__file__).resolve().parents[2] / "qa" / "scenarios" / "hotel.yaml"
+    if not путь.exists():
+        pytest.skip("матрица недоступна в этом окружении")
+
+    settings.AXON_LLM_PROVIDER = "fake"
+    карточка = next(с for с in load_matrix(путь).scenarios if с.id == "H-D-01")
+
+    итог = run_scenario(карточка, mode=РЕЖИМ_ЗАГЛУШКА)
+
+    assert итог.handoff_reason == "provider_error"
+    assert итог.outcome == "success", итог.outcome_reason
