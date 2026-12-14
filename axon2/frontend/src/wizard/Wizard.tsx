@@ -59,7 +59,10 @@ export function Wizard() {
 
   return (
     <div className="wizard">
-      <header className="wizard__header">
+      {/* `div`, а не `header`: заголовок страницы уже есть у рабочего места,
+          а два баннера на странице — нарушение (axe: landmark-no-duplicate-banner).
+          Навигация внутри сохраняет своё имя и остаётся ориентиром. */}
+      <div className="wizard__header">
         <nav aria-label="Шаги настройки" className="tabs">
           {ШАГИ.map((э) => (
             <button
@@ -74,7 +77,7 @@ export function Wizard() {
           ))}
         </nav>
         <СостояниеЧерновика состояние={состояние} перечитать={перечитать} />
-      </header>
+      </div>
 
       {шаг === "basics" && <Basics payload={payload} обновить={обновить} />}
       {шаг === "fields" && <FieldsStep payload={payload} обновить={обновить} />}

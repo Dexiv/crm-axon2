@@ -245,3 +245,21 @@ select { font: inherit; padding: 8px; min-height: 44px; width: 100%;
   background: #ebf4ff;
   font-weight: 600;
 }
+
+/* Видно программе чтения с экрана, не видно на экране.
+   Нужно заголовку страницы рабочего места: человек, читающий страницу
+   программой, по нему понимает, где оказался, а на экране это место занято
+   названиями разделов. Приём стандартный: элемент не убирается из потока
+   (`display: none` спрятал бы его и от программы), а сжимается до точки. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

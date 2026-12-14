@@ -40,8 +40,18 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
   // отрисовки, и правила React её запрещают.
   const ключаНет = widgetKey === "";
 
+  // Какой чат уже открывали. Без этой памяти строгий режим разработки
+  // выполняет действие дважды, и два запроса уходят до того, как браузер
+  // получит cookie сессии: сервер считает их двумя разными посетителями и
+  // заводит два диалога и две карточки клиента на одно открытие страницы.
+  // Найдено прокликиванием 14.12.2026 (журнал Р-67).
+  const открытый = useRef<string | null>(null);
+
   useEffect(() => {
     if (ключаНет) return;
+    const ключОткрытия = `${widgetKey}|${sandboxSnapshot ?? ""}`;
+    if (открытый.current === ключОткрытия) return;
+    открытый.current = ключОткрытия;
     api
       .openChat(widgetKey, sandboxSnapshot)
       .then(async (сессия) => {
@@ -51,6 +61,10 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
         setПесочница(Boolean(сессия.sandbox));
       })
       .catch((причина: unknown) => {
+        // Отказ снимает память: иначе страница, не сумевшая открыть чат,
+        // больше не попробует — ни при перезагрузке данных, ни при смене
+        // ключа обратно.
+        открытый.current = null;
         setError(
           причина instanceof ApiError
             ? причина
@@ -119,28 +133,28 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
 
   if (ключаНет) {
     return (
-      <section className="chat" aria-label="Чат поддержки">
+      <main className="chat" aria-label="Чат поддержки">
         <p role="alert" className="error">
           Чат открыт без ключа виджета. Добавьте его в адрес: chat.html?key=…
         </p>
-      </section>
+      </main>
     );
   }
 
   if (error !== null && !opened) {
     return (
-      <section className="chat" aria-label="Чат поддержки">
+      <main className="chat" aria-label="Чат поддержки">
         <p role="alert" className="error">
           {error.message}
         </p>
-      </section>
+      </main>
     );
   }
 
   const ошибкаПоля = error?.fieldName === "text" ? error : null;
 
   return (
-    <section className="chat" aria-label="Чат поддержки">
+    <main className="chat" aria-label="Чат поддержки">
       {песочница && (
         // Баннер постоянный, а не всплывающий: человек проверяет настройку
         // минутами, и предупреждение, исчезнувшее через пять секунд, он не
@@ -203,6 +217,6 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
           {error.message}
         </p>
       )}
-    </section>
+    </main>
   );
 }

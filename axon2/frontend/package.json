@@ -8,7 +8,8 @@
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint src vite.config.ts vitest.setup.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "a11y": "node scripts/a11y.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",
