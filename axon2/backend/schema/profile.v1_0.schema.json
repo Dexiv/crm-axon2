@@ -916,7 +916,7 @@
       "properties": {
         "config_ref": {
           "maxLength": 200,
-          "pattern": "^secret://",
+          "pattern": "^secret://(?!.*\\.\\.)[a-z0-9][a-z0-9_./-]*$",
           "type": "string"
         },
         "name": {
