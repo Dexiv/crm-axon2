@@ -14,9 +14,12 @@ import { useEventStream } from "../useEventStream";
 
 interface ChatWidgetProps {
   widgetKey: string;
+  /** Снимок черновика: тот же чат, но разговор идёт по проверяемой настройке
+   *  (К-2 п. 6, ADR-0025). Пусто — обычный клиентский чат. */
+  sandboxSnapshot?: string;
 }
 
-export function ChatWidget({ widgetKey }: ChatWidgetProps) {
+export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps) {
   const [opened, setOpened] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
@@ -25,6 +28,10 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
   // Что показывать вместо ответа, пока его нет: `working` — ассистент готовит,
   // `timeout` — не успел, диалог уходит сотруднику (К-4.1, ТЗ 3.4.2).
   const [ожидание, setОжидание] = useState<"нет" | "working" | "timeout">("нет");
+  // Проверка черновика (К-2 п. 6, ADR-0025). Признак приходит от сервера, а не
+  // выводится из адреса: в адресе может стоять что угодно, а правду о том,
+  // пробный это разговор или настоящий, знает тот, кто его открыл.
+  const [песочница, setПесочница] = useState(false);
   const поле = useRef<HTMLTextAreaElement>(null);
 
   // Страница открыта без ключа виджета — это не сбой сервера, а неправильно
@@ -36,11 +43,12 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
   useEffect(() => {
     if (ключаНет) return;
     api
-      .openChat(widgetKey)
-      .then(async () => {
+      .openChat(widgetKey, sandboxSnapshot)
+      .then(async (сессия) => {
         const прочитано = await api.chatMessages();
         setMessages(прочитано.items);
         setOpened(true);
+        setПесочница(Boolean(сессия.sandbox));
       })
       .catch((причина: unknown) => {
         setError(
@@ -49,7 +57,7 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
             : new ApiError(0, { code: "E_INTERNAL", message: "Чат недоступен" }),
         );
       });
-  }, [widgetKey, ключаНет]);
+  }, [widgetKey, sandboxSnapshot, ключаНет]);
 
   const принять = useCallback((событие: { name: string; data: unknown }) => {
     if (событие.name === "assistant.working") {
@@ -128,6 +136,15 @@ export function ChatWidget({ widgetKey }: ChatWidgetProps) {
 
   return (
     <section className="chat" aria-label="Чат поддержки">
+      {песочница && (
+        // Баннер постоянный, а не всплывающий: человек проверяет настройку
+        // минутами, и предупреждение, исчезнувшее через пять секунд, он не
+        // увидит ровно тогда, когда решит, что говорит с рабочим чатом.
+        <p className="notice notice--sandbox" role="status">
+          Проверка черновика. Рабочие настройки не затронуты, заявки и брони не
+          создаются.
+        </p>
+      )}
       <h1 className="chat__title">Чат поддержки</h1>
 
       <MessageList

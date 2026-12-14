@@ -153,6 +153,64 @@ export interface Message {
 
 // ─────────────────────────── действия ───────────────────────────
 
+
+// ─────────────────────────── мастер настройки ───────────────────────────
+
+/** Документ профиля. Структура задана схемой сервера (К-1): здесь он
+ *  непрозрачный, и это нарочно — вторая копия правил на фронтенде означала бы,
+ *  что правила расходятся молча (ADR-0019). */
+export type ProfilePayload = Record<string, unknown>;
+
+export interface Draft {
+  id: string;
+  revision: number;
+  payload: ProfilePayload;
+  updated_at: string;
+}
+
+export interface Violation {
+  code: string;
+  /** Путь к месту в документе: по нему мастер подсвечивает контрол. */
+  path: string;
+  message: string;
+  class: string;
+}
+
+export interface StagePreview {
+  code: string;
+  title: string;
+  fields: string[];
+  operations: string[];
+  reachable: boolean;
+}
+
+export interface PreviewReport {
+  stages: StagePreview[];
+  unreachable_stages: string[];
+  orphan_fields: string[];
+  missing_capabilities: string[];
+  services: string[];
+  currency: string;
+  timezone: string;
+  field_count: number;
+  pii_field_count: number;
+}
+
+export interface Version {
+  id: string;
+  number: number;
+  status: string;
+  checksum: string;
+  note: string;
+  created_at: string;
+}
+
+export interface SandboxTicket {
+  snapshot_id: string;
+  draft_revision: number;
+  expires_at: string;
+}
+
 export const api = {
   me: () => request<Me>("/api/auth/me"),
   login: (email: string, password: string) =>
@@ -195,10 +253,18 @@ export const api = {
       { method: "POST", body: { text } },
     ),
 
-  openChat: (widgetKey: string) =>
-    request<{ dialog_id: string; version: number }>("/api/chat/session", {
+  openChat: (widgetKey: string, sandboxSnapshot?: string) =>
+    request<{
+      dialog_id: string;
+      version: number;
+      sandbox?: boolean;
+      expires_at?: string;
+    }>("/api/chat/session", {
       method: "POST",
-      body: { widget_key: widgetKey },
+      body:
+        sandboxSnapshot === undefined || sandboxSnapshot === ""
+          ? { widget_key: widgetKey }
+          : { widget_key: widgetKey, sandbox_snapshot_id: sandboxSnapshot },
     }),
   chatMessages: () =>
     request<{ items: Message[]; version: number }>("/api/chat/messages"),
@@ -210,4 +276,32 @@ export const api = {
       method: "POST",
       body: { text },
     }),
+
+  // ─────────────────────── мастер настройки ───────────────────────
+
+  profileSchema: () => request<Record<string, unknown>>("/api/profile/schema"),
+  draft: () => request<{ draft: Draft | null }>("/api/profile/draft"),
+  saveDraft: (payload: ProfilePayload, expectedRevision: number | null) =>
+    request<{ draft: Draft }>("/api/profile/draft", {
+      method: "PUT",
+      body:
+        expectedRevision === null
+          ? { payload }
+          : { payload, expected_revision: expectedRevision },
+    }),
+  previewProfile: (payload?: ProfilePayload) =>
+    request<{
+      preview: PreviewReport;
+      publishable: boolean;
+      violations: Violation[];
+    }>("/api/profile/preview", {
+      method: "POST",
+      body: payload === undefined ? {} : { payload },
+    }),
+  publishProfile: (note: string) =>
+    request<Version>("/api/profile/publish", { method: "POST", body: { note } }),
+  versions: () => request<{ items: Version[] }>("/api/profile/versions"),
+  rollback: (number: number) =>
+    request<Version>("/api/profile/rollback", { method: "POST", body: { number } }),
+  sandbox: () => request<SandboxTicket>("/api/profile/sandbox", { method: "POST" }),
 };

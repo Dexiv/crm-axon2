@@ -16,8 +16,13 @@ const изРазметки = корень?.dataset["widgetKey"] ?? "";
 const изАдреса = new URLSearchParams(window.location.search).get("key") ?? "";
 const ключ = изРазметки !== "" ? изРазметки : изАдреса;
 
+// Проверка черновика: мастер открывает этот же чат, передав снимок (ADR-0025).
+// Отдельной страницы для песочницы нет нарочно — проверять надо тот путь, по
+// которому пойдут клиенты, а не его копию.
+const снимок = new URLSearchParams(window.location.search).get("sandbox") ?? "";
+
 createRoot(корень!).render(
   <StrictMode>
-    <ChatWidget widgetKey={ключ} />
+    <ChatWidget widgetKey={ключ} sandboxSnapshot={снимок} />
   </StrictMode>,
 );

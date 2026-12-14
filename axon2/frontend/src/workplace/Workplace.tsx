@@ -10,6 +10,7 @@ import { MessageList } from "../MessageList";
 import { useEventStream } from "../useEventStream";
 import { LoginForm } from "./LoginForm";
 import { Requests } from "./Requests";
+import { Wizard } from "../wizard/Wizard";
 
 // Рабочее место сотрудника: список диалогов и один открытый диалог.
 //
@@ -45,7 +46,7 @@ export function Workplace() {
   );
 }
 
-type Раздел = "dialogs" | "requests";
+type Раздел = "dialogs" | "requests" | "wizard";
 
 // Имя латиницей и с заглавной: React отличает компоненты от обычных функций
 // именно по этому признаку, и правила хуков на кириллическое имя не действуют.
@@ -90,6 +91,23 @@ function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           >
             Заявки
           </button>
+          {/* Настройка — только администратору. Сотрудник работает по
+              настройке, а не настраивает: право менять сценарий ассистента и
+              список собираемых у клиента полей есть право менять работу всей
+              организации. Сервер это и проверяет; здесь раздел просто не
+              показывается, чтобы не предлагать того, что будет отвергнуто. */}
+          {me.role === "admin" && (
+            <button
+              type="button"
+              className={раздел === "wizard" ? "tab tab--active" : "tab"}
+              aria-current={раздел === "wizard"}
+              onClick={() => {
+                setРаздел("wizard");
+              }}
+            >
+              Настройка
+            </button>
+          )}
         </nav>
         <div className="workplace__who">
           <span>
@@ -105,7 +123,9 @@ function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
         </div>
       </header>
 
-      {раздел === "dialogs" ? <Dialogs me={me} /> : <Requests />}
+      {раздел === "dialogs" && <Dialogs me={me} />}
+      {раздел === "requests" && <Requests />}
+      {раздел === "wizard" && <Wizard />}
     </div>
   );
 }
