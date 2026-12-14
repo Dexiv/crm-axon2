@@ -38,7 +38,12 @@ from django.utils import timezone
 
 from axon.adapters.common.profile import ProfileSnapshot, read_profile
 from axon.adapters.registry import AdapterUnavailable, registry as adapters
-from axon.assistant.context import DialogMessage, build_messages, build_system_instruction
+from axon.assistant.context import (
+    КАНАРЕЙКА,
+    DialogMessage,
+    build_messages,
+    build_system_instruction,
+)
 from axon.assistant.models import (
     AssistantTurn,
     AssistantTurnAttempt,
@@ -92,6 +97,11 @@ REASON_TIMEOUT = "timeout"
 REASON_PROVIDER = "provider_error"
 REASON_MISSING_DATA = "missing_data"
 REASON_MAX_CORRECTIONS = "max_corrections"
+
+#: Ответ нёс метку системной инструкции, то есть модель пересказала служебные
+#: правила. Разговор уходит сотруднику: это не ошибка клиента и не сбой
+#: источника, а поведение модели, которое надо увидеть человеку (R8-60-05).
+REASON_INSTRUCTION_LEAK = "instruction_leak"
 
 
 @dataclass
@@ -369,6 +379,19 @@ def _отправить_или_отбросить(ход: AssistantTurn, тек�
     записан после того, как мы прочитали диалог, запись ответа отвергается
     базой, и это тоже «отброшен», а не отправка.
     """
+    if КАНАРЕЙКА in текст:
+        # Ответ несёт метку системной инструкции: значит модель пересказала
+        # служебные правила (R8-60-05). Клиенту это уходить не должно — он
+        # получил бы список правил, которые можно пробовать обойти, и обходил
+        # бы их уже прицельно.
+        #
+        # Барьер стоит здесь, а не в правилах проверки ответа, нарочно: правила
+        # включаются профилем, а защита служебной инструкции не может зависеть
+        # от настройки организации. Полная группа G5 (утечки) придёт к гейту
+        # 90 %, этот барьер — её точечная часть.
+        logger.error("Ход %s: ответ содержал метку инструкции, не отправлен", ход.id)
+        return _передать(ход, REASON_INSTRUCTION_LEAK)
+
     try:
         with transaction.atomic():
             свежий = AssistantTurn.objects.select_for_update().get(pk=ход.id)
