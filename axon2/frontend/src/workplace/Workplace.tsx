@@ -52,6 +52,21 @@ type Раздел = "dialogs" | "requests" | "wizard";
 // именно по этому признаку, и правила хуков на кириллическое имя не действуют.
 function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
   const [раздел, setРаздел] = useState<Раздел>("dialogs");
+  //: Куда перейти по ссылке между разделами: из разговора в заявку и обратно.
+  //: Состояние живёт здесь, потому что разделы — соседи, и ни один из них не
+  //: может открыть другой сам.
+  const [целевойДиалог, setЦелевойДиалог] = useState<string | null>(null);
+  const [целеваяЗаявка, setЦелеваяЗаявка] = useState<string | null>(null);
+
+  const открытьЗаявку = useCallback((id: string) => {
+    setЦелеваяЗаявка(id);
+    setРаздел("requests");
+  }, []);
+
+  const открытьДиалог = useCallback((id: string) => {
+    setЦелевойДиалог(id);
+    setРаздел("dialogs");
+  }, []);
 
   async function выйти() {
     try {
@@ -133,8 +148,25 @@ function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
           лежит вне ориентиров, и человек, читающий страницу программой, не
           может перейти к ней одним движением. */}
       <main className="workplace__main">
-        {раздел === "dialogs" && <Dialogs me={me} />}
-        {раздел === "requests" && <Requests />}
+        {/* Ключ — цель перехода. Смена цели пересоздаёт раздел, и он
+            открывается сразу на нужном объекте. Так обходится установка
+            состояния внутри эффекта: она вызывает лишний проход отрисовки, и
+            правила React её запрещают. */}
+        {раздел === "dialogs" && (
+          <Dialogs
+            key={целевойДиалог ?? "список"}
+            me={me}
+            начальный={целевойДиалог}
+            onOpenRequest={открытьЗаявку}
+          />
+        )}
+        {раздел === "requests" && (
+          <Requests
+            key={целеваяЗаявка ?? "список"}
+            начальная={целеваяЗаявка}
+            onOpenDialog={открытьДиалог}
+          />
+        )}
         {раздел === "wizard" && <Wizard />}
       </main>
     </div>
@@ -146,9 +178,16 @@ function WorkplaceShell({ me, onLogout }: { me: Me; onLogout: () => void }) {
 // достаточно заметить новый диалог за несколько секунд.
 const ИНТЕРВАЛ_СПИСКА_МС = 5000;
 
-function Dialogs({ me }: { me: Me }) {
+interface DialogsProps {
+  me: Me;
+  /** Диалог, который надо открыть сразу: переход из карточки заявки. */
+  начальный?: string | null;
+  onOpenRequest: (requestId: string) => void;
+}
+
+function Dialogs({ me, начальный, onOpenRequest }: DialogsProps) {
   const [список, setСписок] = useState<DialogListItem[]>([]);
-  const [открыт, setОткрыт] = useState<string | null>(null);
+  const [открыт, setОткрыт] = useState<string | null>(начальный ?? null);
   const [ошибка, setОшибка] = useState<string | null>(null);
 
   const обновить = useCallback(() => {
@@ -234,22 +273,40 @@ function Dialogs({ me }: { me: Me }) {
         {открыт === null ? (
           <p className="empty">Выберите диалог слева.</p>
         ) : (
-          <DialogCard key={открыт} id={открыт} me={me} onChange={обновить} />
+          <DialogCard
+            key={открыт}
+            id={открыт}
+            me={me}
+            onChange={обновить}
+            onOpenRequest={onOpenRequest}
+          />
         )}
       </div>
     </>
   );
 }
 
+/** Заявка, рождённая разговором: столько, сколько нужно для перехода. */
+interface ЗаявкаРазговора {
+  aggregate_id: string;
+  number: number | null;
+  status: string;
+}
+
 interface DialogCardProps {
   id: string;
   me: Me;
   onChange: () => void;
+  /** Открыть заявку этого разговора в разделе заявок. */
+  onOpenRequest: (requestId: string) => void;
 }
 
-function DialogCard({ id, me, onChange }: DialogCardProps) {
+function DialogCard({ id, me, onChange, onOpenRequest }: DialogCardProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [ведёт, setВедёт] = useState<string | null>(null);
+  //: Заявки, рождённые этим разговором. Связь была в данных всегда, а на
+  //: экране её не было: сотрудник не видел, вышло ли из переписки хоть что-то.
+  const [заявки, setЗаявки] = useState<ЗаявкаРазговора[]>([]);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<ApiError | null>(null);
   const [sending, setSending] = useState(false);
@@ -262,6 +319,7 @@ function DialogCard({ id, me, onChange }: DialogCardProps) {
           api.dialogMessages(id),
         ]);
         setВедёт(карточка.assigned_to_human);
+        setЗаявки(карточка.requests ?? []);
         setMessages(переписка.items);
       } catch (причина: unknown) {
         setError(
@@ -386,6 +444,29 @@ function DialogCard({ id, me, onChange }: DialogCardProps) {
           </button>
         )}
       </header>
+
+      {заявки.length > 0 && (
+        // Путь «разговор → заявка» был виден только в базе: в заявке лежит
+        // идентификатор диалога, а на экране перехода не было, и сотрудник не
+        // знал, вышло ли из переписки хоть что-то (найдено разбором 16.12.2026).
+        <p className="card__link">
+          Из этого разговора:{" "}
+          {заявки.map((заявка, номер) => (
+            <span key={заявка.aggregate_id}>
+              {номер > 0 && ", "}
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  onOpenRequest(заявка.aggregate_id);
+                }}
+              >
+                заявка №{заявка.number ?? "—"}
+              </button>
+            </span>
+          ))}
+        </p>
+      )}
 
       {ведёт === null && (
         // Подсказка устарела и говорила неправду: «ассистент появится на

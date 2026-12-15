@@ -184,10 +184,41 @@ class DialogCardView(AggregateCardView):
                 "closed": диалог.closed,
                 "message_count": диалог.message_count,
                 "version": диалог.version,
+                # Заявки, рождённые этим разговором. Нужны, чтобы сотрудник мог
+                # перейти от переписки к тому, что из неё вышло: связь в данных
+                # была всегда (`dialog_id` в заявке), а на экране её не было, и
+                # путь «чат → заявка» приходилось искать вручную.
+                #
+                # Заявок может быть несколько: ключ идемпотентности включает
+                # номер хода, поэтому разные ходы одного разговора создают
+                # разные заявки.
+                "requests": self._заявки_диалога(aggregate_id),
                 "created_at": _moment(события[0].occurred_at),
                 "updated_at": _moment(события[-1].occurred_at),
             }
         )
+
+    @staticmethod
+    def _заявки_диалога(dialog_id: uuid.UUID) -> list[dict]:
+        """Заявки этого разговора — из проекции, а не из событий.
+
+        Проекция знает номер заявки, а агрегат нет: номер присваивает она.
+        Сотруднику нужен именно номер — по нему заявку называют в разговоре с
+        клиентом.
+        """
+        from axon.projections.models import RequestListItem
+
+        записи = RequestListItem.objects.filter(dialog_id=dialog_id).order_by(
+            "created_at"
+        )
+        return [
+            {
+                "aggregate_id": str(з.aggregate_id),
+                "number": з.number,
+                "status": з.status,
+            }
+            for з in записи
+        ]
 
 
 class DialogMessagesView(AggregateCardView):

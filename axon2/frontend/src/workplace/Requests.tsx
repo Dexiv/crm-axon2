@@ -26,9 +26,15 @@ function дата(значение: string | null): string {
   return Number.isNaN(д.getTime()) ? "—" : д.toLocaleString("ru-RU");
 }
 
-export function Requests() {
+interface RequestsProps {
+  /** Заявка, которую надо открыть сразу: переход из карточки разговора. */
+  начальная?: string | null;
+  onOpenDialog: (dialogId: string) => void;
+}
+
+export function Requests({ начальная, onOpenDialog }: RequestsProps) {
   const [фильтр, setФильтр] = useState("");
-  const [открыта, setОткрыта] = useState<string | null>(null);
+  const [открыта, setОткрыта] = useState<string | null>(начальная ?? null);
   const [ошибка, setОшибка] = useState<ApiError | null>(null);
   // Вместе с данными хранится фильтр, которому они соответствуют. Признак
   // «грузится» из этого выводится, а не выставляется в теле эффекта: установка
@@ -131,13 +137,19 @@ export function Requests() {
       {открыта === null ? (
         <p className="empty">Выберите заявку слева.</p>
       ) : (
-        <RequestDetails key={открыта} id={открыта} />
+        <RequestDetails key={открыта} id={открыта} onOpenDialog={onOpenDialog} />
       )}
     </div>
   );
 }
 
-function RequestDetails({ id }: { id: string }) {
+function RequestDetails({
+  id,
+  onOpenDialog,
+}: {
+  id: string;
+  onOpenDialog: (dialogId: string) => void;
+}) {
   const [карточка, setКарточка] = useState<RequestCard | null>(null);
   const [ошибка, setОшибка] = useState<ApiError | null>(null);
   const [меняется, setМеняется] = useState<string | null>(null);
@@ -196,6 +208,24 @@ function RequestDetails({ id }: { id: string }) {
         <h2>Заявка №{карточка.number}</h2>
         <p className="card__state">{статус(карточка.status)}</p>
       </header>
+
+      {карточка.dialog_id !== null && (
+        // Откуда заявка взялась. Сотруднику, разбирающему заявку, нужен не
+        // только её состав, но и разговор: в нём видно, что клиент имел в виду
+        // и о чём договорились словами.
+        <p className="card__link">
+          Заявка из разговора с клиентом:{" "}
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              if (карточка.dialog_id !== null) onOpenDialog(карточка.dialog_id);
+            }}
+          >
+            открыть переписку
+          </button>
+        </p>
+      )}
 
       {карточка.available_transitions.length === 0 ? (
         <p className="hint">

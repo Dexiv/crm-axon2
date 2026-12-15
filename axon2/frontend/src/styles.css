@@ -271,3 +271,17 @@ select { font: inherit; padding: 8px; min-height: 44px; width: 100%;
   font-size: 0.85rem;
   color: var(--цвет-вторичный, #5a6472);
 }
+
+/* Переход между связанными карточками: из разговора в заявку и обратно.
+   Оформлен ссылкой, а не кнопкой: это переход, а не действие над данными. */
+.card__link { margin: 0 0 var(--отступ) 0; font-size: 0.95rem; }
+.link {
+  font: inherit;
+  color: var(--цвет-действия, #1b4ed8);
+  background: none;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link:hover { text-decoration: none; }

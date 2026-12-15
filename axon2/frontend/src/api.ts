@@ -177,6 +177,8 @@ export interface DialogCard extends DialogListItem {
   profile_version_id: string | null;
   closed: boolean;
   version: number;
+  /** Заявки, рождённые этим разговором. Пусто, пока заявки нет. */
+  requests: { aggregate_id: string; number: number | null; status: string }[];
 }
 
 export interface Message {
