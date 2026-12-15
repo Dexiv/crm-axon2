@@ -240,3 +240,100 @@ def test_сбой_поставщика_в_прогоне_кончается_пе
 
     assert итог.handoff_reason == "provider_error"
     assert итог.outcome == "success", итог.outcome_reason
+
+
+# ─────────────── автоповтор при отказе поставщика (журнал Р-68) ───────────────
+
+
+def _итог(причина: str = "", исход: str = "success"):
+    """Заготовка строки отчёта: подробности здесь не важны."""
+    from axon.qa.runner import RunResult
+
+    return RunResult(
+        run_id="r1",
+        scenario_id="H-A-01",
+        profile="hotel",
+        klass="A",
+        mode="real",
+        started_at="2026-12-15T10:00:00",
+        seconds=1.0,
+        outcome=исход,
+        outcome_reason="",
+        final_state="done",
+        handoff_reason=причина,
+        attempts=1,
+        verdicts={},
+    )
+
+
+def test_прогон_повторяется_при_отказе_поставщика(monkeypatch):
+    """Обрыв соединения с моделью — не результат испытания, а помеха ему.
+
+    Бесплатная модель обрывает примерно каждый пятый вызов (журнал Р-68). Без
+    повтора 180 прогонов гейта 100 % дадут десятки строк «не состоялось», и
+    разбирать их придётся руками посреди прогона.
+    """
+    from axon.qa import runner
+
+    попытки = []
+
+    def подставной(scenario, *, mode):
+        попытки.append(mode)
+        return _итог("provider_error") if len(попытки) < 3 else _итог()
+
+    паузы = []
+    monkeypatch.setattr(runner, "_прогон_один", подставной)
+
+    итог = runner.run_scenario(
+        карточка(), mode="real", retries=2, sleep=паузы.append
+    )
+
+    assert len(попытки) == 3, "раннер не повторил прогон"
+    assert итог.outcome == "success"
+    assert итог.retries_used == 2
+    assert итог.retry_reasons == ["provider_error", "provider_error"]
+    assert паузы == [2.0, 5.0], f"паузы между повторами не растут: {паузы}"
+
+
+def test_повтор_не_прячется_от_отчёта(monkeypatch):
+    """Число повторов обязано попасть в строку отчёта.
+
+    Прогон, удавшийся с третьего раза, и прогон, удавшийся сразу, — разные
+    события. Молчаливый повтор превратил бы отчёт о надёжности в отчёт о
+    везении.
+    """
+    from axon.qa import runner
+
+    состояние = {"номер": 0}
+
+    def подставной(scenario, *, mode):
+        состояние["номер"] += 1
+        return _итог("provider_error") if состояние["номер"] == 1 else _итог()
+
+    monkeypatch.setattr(runner, "_прогон_один", подставной)
+    итог = runner.run_scenario(карточка(), mode="real", retries=2, sleep=lambda _: None)
+
+    assert итог.as_dict()["retries_used"] == 1
+    assert итог.as_dict()["retry_reasons"] == ["provider_error"]
+
+
+def test_ошибка_по_существу_не_повторяется(monkeypatch):
+    """Повторяется только отказ поставщика.
+
+    Карточка, где ассистент ошибся или не уложился в срок, повторена не будет:
+    иначе прогон превратился бы в выбор удачного исхода из трёх, а срок ответа
+    (ТЗ 3.4.2) — измеряемое свойство, а не помеха.
+    """
+    from axon.qa import runner
+
+    попытки = []
+
+    def подставной(scenario, *, mode):
+        попытки.append(1)
+        return _итог("timeout", исход="failure")
+
+    monkeypatch.setattr(runner, "_прогон_один", подставной)
+    итог = runner.run_scenario(карточка(), mode="real", retries=2, sleep=lambda _: None)
+
+    assert len(попытки) == 1, "превышение срока повторять нельзя"
+    assert итог.retries_used == 0

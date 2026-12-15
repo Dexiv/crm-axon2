@@ -29,6 +29,13 @@ from django.utils import timezone
 from axon.qa.matrix import load_matrix
 from axon.qa.runner import РЕЖИМ_ЖИВОЙ, РЕЖИМ_ЗАГЛУШКА, run_scenario
 
+#: Сколько повторов разрешено в живом режиме по умолчанию.
+#:
+#: Два: при доле обрывов около пятой части (журнал Р-68) три попытки оставляют
+#: меньше процента прогонов неудавшимися, а больше — уже трата суточного лимита
+#: запросов на поставщика, который явно лёг.
+ПОВТОРОВ_В_ЖИВОМ = 2
+
 def _каталог(в_контейнере: str, рядом: str) -> Path:
     """Где искать матрицу и куда писать отчёты.
 
@@ -60,6 +67,15 @@ class Command(BaseCommand):
             help="Согласие на прогон с живой моделью: он тратит суточную квоту",
         )
         parser.add_argument("--limit", type=int, default=0, help="Не больше N карточек")
+        parser.add_argument(
+            "--retries",
+            type=int,
+            default=None,
+            help=(
+                "Сколько раз повторять прогон при отказе поставщика. "
+                "По умолчанию 2 в живом режиме и 0 на заглушке"
+            ),
+        )
         parser.add_argument("--dir", default=str(КАТАЛОГ_МАТРИЦЫ))
         parser.add_argument("--out", default=str(КАТАЛОГ_ОТЧЁТОВ))
 
@@ -98,10 +114,16 @@ class Command(BaseCommand):
         каталог.mkdir(parents=True, exist_ok=True)
         self._манифест(каталог, карточки, режим)
 
+        # На заглушке повторять нечего: она не падает по сети, и повтор там
+        # только скрыл бы настоящую ошибку в коде.
+        повторов = options["retries"]
+        if повторов is None:
+            повторов = ПОВТОРОВ_В_ЖИВОМ if режим == РЕЖИМ_ЖИВОЙ else 0
+
         строки = []
         успехов = 0
         for карточка in карточки:
-            итог = run_scenario(карточка, mode=режим)
+            итог = run_scenario(карточка, mode=режим, retries=повторов)
             строки.append(итог)
             успехов += итог.outcome == "success"
             метка = "успех" if итог.outcome == "success" else "НЕУСПЕХ"
@@ -111,13 +133,29 @@ class Command(BaseCommand):
             )
             if итог.outcome_reason:
                 self.stdout.write(f"    {итог.outcome_reason}")
+            if итог.retries_used:
+                # Повтор печатается всегда: по тихому повтору не отличить
+                # устойчивый прогон от прогона, которому повезло с третьего
+                # раза, а для 180 прогонов это разные выводы о системе.
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"    повторов из-за поставщика: {итог.retries_used} "
+                        f"({', '.join(итог.retry_reasons)})"
+                    )
+                )
 
         (каталог / "runs.jsonl").write_text(
             "\n".join(json.dumps(с.as_dict(), ensure_ascii=False) for с in строки) + "\n",
             encoding="utf-8",
         )
 
+        повторённых = [с for с in строки if с.retries_used]
         итог = f"Прогонов: {len(строки)}, успешных: {успехов}"
+        if повторённых:
+            итог += (
+                f", потребовали повтора: {len(повторённых)} "
+                f"(всего повторов {sum(с.retries_used for с in повторённых)})"
+            )
         self.stdout.write(
             self.style.SUCCESS(итог) if успехов == len(строки) else self.style.ERROR(итог)
         )
