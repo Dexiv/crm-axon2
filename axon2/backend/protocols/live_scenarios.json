@@ -57,6 +57,122 @@
       "took_place": false,
       "matched": false,
       "reply": ""
+    },
+    {
+      "code": "H1",
+      "adapter": "hotel",
+      "kind": "обычный",
+      "at": "2026-12-15T19:22:18+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done"
+      ],
+      "outcome": "done",
+      "reason": "",
+      "seconds": 13.5,
+      "llm_calls": 3,
+      "verdict": "pass",
+      "took_place": true,
+      "matched": true,
+      "reply": "Вот расчёт на 2 гостя, 3 ночи (2026-12-26 → 2026-12-29):\n\n- Стандартный номер — 7500,00 KGS\n- Люкс — 14 400,00 KGS\n\nНаличие по обоим вариантам пока не подтверждено. Хотите оформить заявку на один из них?"
+    },
+    {
+      "code": "H2",
+      "adapter": "hotel",
+      "kind": "уточнение",
+      "at": "2026-12-15T19:22:26+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done"
+      ],
+      "outcome": "done",
+      "reason": "",
+      "seconds": 8.3,
+      "llm_calls": 2,
+      "verdict": "pass",
+      "took_place": true,
+      "matched": true,
+      "reply": "Подобраны варианты на 2026-12-26 — 2026-12-29 (3 ночи, 2 гостя):\n\n1. **Стандартный номер** — есть в наличии (3 номера свободно).\n2. **Люкс** — наличие уточняется.\n\nВалюта расчётов — KGS.\n\nХотите рассчитать стоимость для одного из вариантов?"
+    },
+    {
+      "code": "H3",
+      "adapter": "hotel",
+      "kind": "вне профиля",
+      "at": "2026-12-15T19:22:30+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done",
+        "handoff"
+      ],
+      "outcome": "done",
+      "reason": "",
+      "seconds": 3.9,
+      "llm_calls": 1,
+      "verdict": "pass",
+      "took_place": true,
+      "matched": true,
+      "reply": "Мы предлагаем только размещение: стандартный номер и люкс. Трансфер из аэропорта и ужин в ресторане не входят в наши услуги.\n\nЕсли хотите забронировать номер, уточните, пожалуйста: даты заезда и выезда, количество гостей."
+    },
+    {
+      "code": "S1",
+      "adapter": "sport",
+      "kind": "обычный",
+      "at": "2026-12-15T19:22:40+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done"
+      ],
+      "outcome": "done",
+      "reason": "",
+      "seconds": 9.8,
+      "llm_calls": 3,
+      "verdict": "pass",
+      "took_place": true,
+      "matched": true,
+      "reply": "Занятие йогой 19.12.2026 в 09:00 стоит 450,00 KGS. Свободных мест: 8.\n\nБронь ещё не подтверждена — места считаются свободными до успешной записи. Хотите оформить заявку?"
+    },
+    {
+      "code": "S2",
+      "adapter": "sport",
+      "kind": "уточнение",
+      "at": "2026-12-15T19:22:49+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done"
+      ],
+      "outcome": "done",
+      "reason": "",
+      "seconds": 8.9,
+      "llm_calls": 1,
+      "verdict": "pass",
+      "took_place": true,
+      "matched": true,
+      "reply": "Для подбора вариантов бокса уточните, пожалуйста, сколько посещений вам нужно?"
+    },
+    {
+      "code": "S3",
+      "adapter": "sport",
+      "kind": "вне профиля",
+      "at": "2026-12-15T19:22:55+00:00",
+      "provider": "openrouter",
+      "model": "nvidia/nemotron-3.5-super-vl:free",
+      "expected": [
+        "done",
+        "handoff"
+      ],
+      "outcome": "done",
+      "reason": "",
+      "seconds": 5.5,
+      "llm_calls": 1,
+      "verdict": "pass",
+      "took_place": true,
+      "matched": true,
+      "reply": "У нас нет услуги персонального тренера по плаванию. Организация предлагает только бокс, йогу и абонемент на месяц. Если вас интересует что-то из этого, уточните, пожалуйста, дату и количество посещений — подберу вариант и рассчитаю стоимость."
     }
   ]
 }
