@@ -23,6 +23,8 @@ export class ApiError extends Error {
   readonly code: string;
   /** Указатель JSON Pointer на поле, из-за которого отказ, например `/text`. */
   readonly field: string | undefined;
+  /** Подробности по полям: `{ text: ["Сообщение длиннее 8000 символов"] }`. */
+  readonly details: Record<string, unknown>;
 
   constructor(status: number, body: ApiErrorBody) {
     super(body.message);
@@ -30,12 +32,46 @@ export class ApiError extends Error {
     this.status = status;
     this.code = body.code;
     this.field = body.field;
+    this.details = body.details ?? {};
+  }
+
+  /**
+   * Что показать человеку.
+   *
+   * Общее сообщение кода («Проверьте правильность заполнения») ничего не
+   * объясняет: ни что не так, ни что делать. Сервер при этом присылает
+   * конкретную причину в подробностях — её и показываем, когда она есть.
+   * Найдено показом 16.12.2026: клиент, превысивший предел длины, видел общую
+   * фразу вместо «Сообщение длиннее 8000 символов».
+   */
+  get humanMessage(): string {
+    const поле = this.fieldName;
+    const своё = поле === undefined ? undefined : первая(this.details[поле]);
+    if (своё !== undefined) return своё;
+    for (const значение of Object.values(this.details)) {
+      const строка = первая(значение);
+      if (строка !== undefined) return строка;
+    }
+    return this.message;
   }
 
   /** Имя поля без указателя: `/text` → `text`. */
   get fieldName(): string | undefined {
     return this.field?.replace(/^\//, "");
   }
+}
+
+/**
+ * Первая строка подробности, если она там есть.
+ *
+ * Сервер кладёт в подробности либо строку, либо список строк (так их отдаёт
+ * проверка полей). Всё прочее — не текст для человека, и показывать его нельзя.
+ */
+function первая(значение: unknown): string | undefined {
+  const кандидат = Array.isArray(значение) ? (значение as unknown[])[0] : значение;
+  return typeof кандидат === "string" && кандидат.trim() !== ""
+    ? кандидат
+    : undefined;
 }
 
 const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
@@ -259,6 +295,8 @@ export const api = {
       version: number;
       sandbox?: boolean;
       expires_at?: string;
+      /** Как организация называется для клиента (К-1, `meta.name`). */
+      organization_name?: string;
     }>("/api/chat/session", {
       method: "POST",
       body:

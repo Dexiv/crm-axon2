@@ -263,3 +263,11 @@ select { font: inherit; padding: 8px; min-height: 44px; width: 100%;
   white-space: nowrap;
   border: 0;
 }
+
+/* Счётчик оставшихся символов под полем ввода. Появляется у предела длины,
+   поэтому оформлен приглушённо: это подсказка, а не ошибка. */
+.chat__counter {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--цвет-вторичный, #5a6472);
+}

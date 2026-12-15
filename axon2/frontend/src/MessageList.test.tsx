@@ -79,4 +79,30 @@ describe("Лента сообщений", () => {
     const результат = await axe.run(container);
     expect(результат.violations.map((в) => `${в.id}: ${в.help}`)).toEqual([]);
   });
+
+  test("у сообщения из другого дня показывается дата, у сегодняшнего — только время", () => {
+    // Найдено показом 16.12.2026: у всех сообщений стояло одно время, и
+    // переписка, продолженная назавтра, выглядела так, будто всё сказано
+    // только что.
+    const вчера = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const сегодня = new Date();
+
+    render(
+      <MessageList
+        messages={[
+          сообщение({ version: 1, at: вчера.toISOString(), text: "Вчерашний вопрос" }),
+          сообщение({ version: 2, at: сегодня.toISOString(), text: "Сегодняшний ответ" }),
+        ]}
+        self="client"
+        empty="пусто"
+      />,
+    );
+
+    const [строкаВчера, строкаСегодня] = screen.getAllByRole("listitem");
+    const времяВчера = строкаВчера?.querySelector("time")?.textContent ?? "";
+    const времяСегодня = строкаСегодня?.querySelector("time")?.textContent ?? "";
+
+    expect(времяВчера).toMatch(/^\d{2}\.\d{2} \d{2}:\d{2}$/);
+    expect(времяСегодня).toMatch(/^\d{2}:\d{2}$/);
+  });
 });

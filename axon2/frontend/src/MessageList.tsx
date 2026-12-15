@@ -18,9 +18,30 @@ const ПОДПИСИ: Record<string, string> = {
 function времяИз(значение: string | null): string {
   if (значение === null) return "";
   const дата = new Date(значение);
-  return Number.isNaN(дата.getTime())
-    ? ""
-    : дата.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  if (Number.isNaN(дата.getTime())) return "";
+
+  const время = дата.toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  // Дата добавляется только к несегодняшним сообщениям. Переписка, продолженная
+  // назавтра, без неё выглядит так, будто всё сказано только что: у каждой
+  // строки стоит одно лишь время, и вчерашний вопрос не отличить от
+  // сегодняшнего (найдено показом 16.12.2026). Сегодняшние строки остаются
+  // короткими — дата в них ничего не добавляет, а место занимает.
+  const сегодня = new Date();
+  const тотЖеДень =
+    дата.getFullYear() === сегодня.getFullYear() &&
+    дата.getMonth() === сегодня.getMonth() &&
+    дата.getDate() === сегодня.getDate();
+  if (тотЖеДень) return время;
+
+  const датаКоротко = дата.toLocaleDateString("ru-RU", {
+    day: "2-digit",
+    month: "2-digit",
+  });
+  return `${датаКоротко} ${время}`;
 }
 
 interface MessageListProps {

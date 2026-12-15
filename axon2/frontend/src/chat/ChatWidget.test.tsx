@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { ChatWidget } from "./ChatWidget";
 
@@ -171,5 +171,72 @@ describe("Ожидание ответа в чате", () => {
     прислать("message.created", сообщение);
 
     expect(await screen.findAllByText("Один и тот же ответ")).toHaveLength(1);
+  });
+
+  test("в заголовке стоит название организации, а не общее слово", async () => {
+    // Найдено показом 16.12.2026: виджет на сайте любой компании был озаглавлен
+    // «Чат поддержки», и клиент не видел, куда пишет. Название приходит с
+    // открытием чата — из профиля, то есть из того, что организация сама
+    // назвала именем для клиента.
+    const { api } = await import("../api");
+    vi.mocked(api.openChat).mockResolvedValue({
+      dialog_id: "d1",
+      version: 1,
+      organization_name: "Гостиница «Иссык-Куль»",
+    });
+
+    render(<ChatWidget widgetKey="w1" />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Гостиница «Иссык-Куль»" }),
+    ).toBeInTheDocument();
+  });
+
+  test("без названия организации заголовок остаётся общим", async () => {
+    // Профиль может быть ещё не опубликован. Пустое место вместо заголовка
+    // хуже общего слова.
+    const { api } = await import("../api");
+    vi.mocked(api.openChat).mockResolvedValue({ dialog_id: "d1", version: 1 });
+
+    render(<ChatWidget widgetKey="w1" />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Чат поддержки" }),
+    ).toBeInTheDocument();
+  });
+
+  test("у предела длины показывается, сколько символов осталось", async () => {
+    // Предел тот же, что на сервере. Без подсказки клиент упирался в него
+    // молча: текст переставал набираться без объяснения.
+    render(<ChatWidget widgetKey="w1" />);
+    const поле = await screen.findByLabelText(/ваше сообщение/i);
+
+    fireEvent.change(поле, { target: { value: "я".repeat(7600) } });
+
+    expect(await screen.findByText(/Осталось символов: 400/)).toBeInTheDocument();
+  });
+
+  test("отказ сервера показывается его словами, а не общей фразой", async () => {
+    // Найдено показом 16.12.2026: клиент, превысивший предел, видел
+    // «Проверьте правильность заполнения». Конкретную причину сервер присылает
+    // в подробностях — её и показываем.
+    const { api, ApiError } = await import("../api");
+    vi.mocked(api.sendChatMessage).mockRejectedValue(
+      new ApiError(400, {
+        code: "E_VALIDATION",
+        message: "Проверьте правильность заполнения",
+        field: "/text",
+        details: { text: ["Сообщение длиннее 8000 символов"] },
+      }),
+    );
+
+    render(<ChatWidget widgetKey="w1" />);
+    const поле = await screen.findByLabelText(/ваше сообщение/i);
+    fireEvent.change(поле, { target: { value: "вопрос" } });
+    fireEvent.click(screen.getByRole("button", { name: /отправить/i }));
+
+    expect(
+      await screen.findByText("Сообщение длиннее 8000 символов"),
+    ).toBeInTheDocument();
   });
 });

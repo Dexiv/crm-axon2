@@ -19,6 +19,15 @@ interface ChatWidgetProps {
   sandboxSnapshot?: string;
 }
 
+//: Предел длины сообщения, тот же, что на сервере (ТЗ 3.1.6, К-1.1).
+//: Задан и здесь: клиент, упёршийся в предел при наборе, узнаёт об этом сразу,
+//: а не после отправки отказом (найдено показом 16.12.2026).
+const ПРЕДЕЛ_СООБЩЕНИЯ = 8000;
+
+//: С какой длины показывать счётчик оставшихся символов.
+const ПОРОГ_СЧЁТЧИКА = 7500;
+
+
 export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps) {
   const [opened, setOpened] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -32,7 +41,12 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
   // выводится из адреса: в адресе может стоять что угодно, а правду о том,
   // пробный это разговор или настоящий, знает тот, кто его открыл.
   const [песочница, setПесочница] = useState(false);
+  //: Как называется организация, которой пишет клиент. Пусто, пока чат не
+  //: открыт или пока профиль не опубликован.
+  const [организация, setОрганизация] = useState("");
   const поле = useRef<HTMLTextAreaElement>(null);
+  //: Низ переписки. По нему страница прокручивается к новому сообщению.
+  const низ = useRef<HTMLDivElement>(null);
 
   // Страница открыта без ключа виджета — это не сбой сервера, а неправильно
   // встроенный чат. Условие постоянное, поэтому оно выводится, а не хранится
@@ -59,6 +73,7 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
         setMessages(прочитано.items);
         setOpened(true);
         setПесочница(Boolean(сессия.sandbox));
+        setОрганизация(сессия.organization_name ?? "");
       })
       .catch((причина: unknown) => {
         // Отказ снимает память: иначе страница, не сумевшая открыть чат,
@@ -103,6 +118,25 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
 
   useEventStream(opened ? "/api/chat/stream" : null, принять);
 
+  // Прокрутка к последнему сообщению.
+  //
+  // Без неё переписка растёт вниз, а окно остаётся на месте: после пяти-шести
+  // реплик клиент не видит ни ответа, ни собственного поля ввода, пока не
+  // прокрутит сам. Для чата это выглядит как «ответа нет» (найдено показом
+  // 16.12.2026).
+  //
+  // `block: "nearest"` вместо `"start"`: страница доводится до низа, но не
+  // дёргается, когда низ и так виден. Поведение `smooth` намеренно не задаётся
+  // — человек, у которого в системе выключены анимации, не должен получать их
+  // от нас.
+  useEffect(() => {
+    if (messages.length === 0) return;
+    // Проверка на наличие метода, а не только узла: в среде проверок
+    // (`jsdom`) `scrollIntoView` не реализован вовсе, и прямой вызов валит
+    // отрисовку. Браузеру это ничего не стоит, а набор остаётся зелёным.
+    низ.current?.scrollIntoView?.({ block: "end" });
+  }, [messages.length, ожидание]);
+
   async function отправить(событие: React.FormEvent) {
     событие.preventDefault();
     const текст = draft.trim();
@@ -145,7 +179,7 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
     return (
       <main className="chat" aria-label="Чат поддержки">
         <p role="alert" className="error">
-          {error.message}
+          {error.humanMessage}
         </p>
       </main>
     );
@@ -164,7 +198,14 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
           создаются.
         </p>
       )}
-      <h1 className="chat__title">Чат поддержки</h1>
+      {/* Название организации в заголовке. Клиент открывает чат на сайте
+          компании и должен видеть, куда пишет: «Чат поддержки» одинаков у
+          всех, и по нему не отличить одну гостиницу от другой. Пока название
+          не пришло, заголовок остаётся общим — пустое место вместо имени хуже
+          общего слова. */}
+      <h1 className="chat__title">
+        {организация === "" ? "Чат поддержки" : организация}
+      </h1>
 
       <MessageList
         messages={messages}
@@ -193,6 +234,7 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
           className="chat__input"
           value={draft}
           rows={3}
+          maxLength={ПРЕДЕЛ_СООБЩЕНИЯ}
           onChange={(e) => {
             setDraft(e.target.value);
           }}
@@ -204,7 +246,16 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
           // программа чтения с экрана произносит её вместе с полем, а не
           // где-то в стороне (критерий 30.8).
           <p className="error" id="chat-text-error" role="alert">
-            {ошибкаПоля.message}
+            {ошибкаПоля.humanMessage}
+          </p>
+        )}
+        {draft.length >= ПОРОГ_СЧЁТЧИКА && (
+          // Счётчик показывается не всегда, а когда до предела близко: строка
+          // «осталось 7900 символов» под каждым коротким вопросом только
+          // мешает. Предел задан и в самом поле, поэтому ввести больше нельзя
+          // — счётчик объясняет, почему текст перестал набираться.
+          <p className="chat__counter" role="status" aria-live="polite">
+            Осталось символов: {ПРЕДЕЛ_СООБЩЕНИЯ - draft.length}
           </p>
         )}
         <button className="button" type="submit" disabled={sending || !opened}>
@@ -214,9 +265,15 @@ export function ChatWidget({ widgetKey, sandboxSnapshot = "" }: ChatWidgetProps)
 
       {error !== null && ошибкаПоля === null && (
         <p role="alert" className="error">
-          {error.message}
+          {error.humanMessage}
         </p>
       )}
+
+      {/* Якорь прокрутки — в самом низу, после формы. Якорь в конце ленты
+          доводил страницу только до последнего сообщения, и поле ввода
+          оставалось за экраном: человек видел ответ, но не видел, куда
+          отвечать. */}
+      <div ref={низ} aria-hidden="true" />
     </main>
   );
 }

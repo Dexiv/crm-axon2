@@ -194,8 +194,19 @@ class ChatSessionView(APIView):
                     expires_at=timezone.now() + SESSION_LIFETIME,
                 )
 
+        with organization_scope(str(organization.id)):
+            имя_организации = _имя_для_клиента()
+
         ответ = Response(
-            {"dialog_id": str(session.dialog_id), "version": dialog.version}, status=201
+            {
+                "dialog_id": str(session.dialog_id),
+                "version": dialog.version,
+                # Как организация называется для клиента. Без этого виджет
+                # озаглавлен «Чат поддержки» на сайте любой компании, и человек
+                # не видит, куда пишет (найдено показом 16.12.2026).
+                "organization_name": имя_организации,
+            },
+            status=201,
         )
         ответ.set_cookie(
             COOKIE_NAME,
@@ -339,6 +350,29 @@ class ChatMessagesView(APIView):
         )
 
 
+def _имя_для_клиента() -> str:
+    """Как организация называется для клиента (К-1, `meta.name`).
+
+    Вызывается в контексте организации. Берётся из опубликованного профиля, а
+    не из записи организации: в профиле лежит название **для клиента**, а в
+    записи — внутреннее имя, по которому организацию различают в системе. Это
+    разные строки, и показывать посетителю надо первую.
+
+    Пустая строка, если профиль ещё не опубликован: заголовок тогда остаётся
+    общим, и это лучше, чем показать клиенту внутреннее имя или пустое место
+    вместо названия.
+    """
+    from axon.profiles.services import current_version as текущая_версия
+
+    версия = текущая_версия()
+    if версия is None:
+        return ""
+    документ = версия.payload or {}
+    мета = документ.get("meta") or {}
+    компания = документ.get("company") or {}
+    return str(мета.get("name") or компания.get("legal_name") or "")
+
+
 def _продолжить(session: ClientSession) -> Response:
     """Ответ «это тот же разговор»: сессия продлевается, диалог тот же.
 
@@ -353,6 +387,7 @@ def _продолжить(session: ClientSession) -> Response:
             {
                 "dialog_id": str(session.dialog_id),
                 "version": current_version(Dialog.aggregate_type, session.dialog_id),
+                "organization_name": _имя_для_клиента(),
             }
         )
 
